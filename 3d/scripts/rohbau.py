@@ -12,8 +12,12 @@ Aufruf (PowerShell, im Projektordner):
   & "C:/Program Files/Blender Foundation/Blender 5.3/blender.exe" --background --factory-startup `
       --python-exit-code 1 --python 3d/scripts/rohbau.py -- --variant all --quality preview
 
+Rohbau v2 (nur A): begehbarer Steg auf 7 m Hoehe und ein senkrechtes Galerieband in beiden Waenden,
+  darin die Projekte als Nischen, als Grossbilder auf den Waenden oder als Vitrinen auf dem Steg.
+
 Optionen nach "--":
   --variant A|B|all         welche Variante (Standard: all)
+  --interior none|nischen|bilder|vitrinen|all   nur fuer A: Rohbau v2 statt v1 (Standard: none = v1)
   --quality preview|final   Vorschau 800x450 / 32 Samples, final 1600x900 / 192 Samples
   --views A1,B2             nur diese Ansichten rendern (Standard: alle)
   --no-render               nur Szene bauen und .blend speichern
@@ -76,8 +80,16 @@ B_CAMERAS = {
     # B3-nische wird aus der hervorgehobenen Nische berechnet
 }
 
+# ------------------------------------------------------------------ Rohbau v2 (Variante A): Steg und Galerieband
+WALK_Z = 7.0       # Hoehe der Gehflaeche; der Spalt ist dort gut 4 m breit
+WALK_Y0 = 0.5      # Steg beginnt knapp hinter der Front
+BAND_Y0 = 2.0      # Galerieband beginnt hinter einer 2 m starken Kante, damit die Logo-Form vorn intakt bleibt
+BAND_H = 3.6       # Hoehe der senkrechten Galeriewand ueber dem Steg
+INTERIORS = {"nischen": "N", "bilder": "G", "vitrinen": "V"}  # Art, wie die Projekte erscheinen
+
 QUALITY = {
     "preview": {"res": (800, 450), "samples": 32},
+    "mid": {"res": (1280, 720), "samples": 64},
     "final": {"res": (1600, 900), "samples": 192},
 }
 
@@ -433,7 +445,124 @@ def base_materials():
 
 
 # ------------------------------------------------------------------ Variante A
-def build_schlucht():
+def wall_niches(leaves, mats, cuts, cams):
+    """Rohbau v1: Nischen senkrecht zur schraegen Wand, damit die Oeffnung ein sauberes Rechteck bleibt."""
+    w, h, d, zc = A_NICHE["w"], A_NICHE["h"], A_NICHE["d"], A_NICHE["zc"]
+    for i, (yc, side, hot) in enumerate(A_NICHES, start=1):
+        q, t, n = wall_frame(leaves[side], zc)
+        q.y = yc
+        oriented_box(f"Schnitt-{i}", q, n, Y_AXIS, t, (-d, 1.0), (-w / 2, w / 2), (-h / 2, h / 2), coll=cuts[side])
+        oriented_box(f"Bild-{i}", q, n, Y_AXIS, t, (-d + 0.02, -d + 0.05), (-w / 2 + 0.35, w / 2 - 0.35),
+                     (-h / 2 + 0.45, h / 2 - 0.55), mat=mats["panel"])
+        add_area(f"Nischenlicht-{i}", q - n * (d / 2) + t * (h / 2 - 0.08), basis_euler(n, t),
+                 600 if hot else 160, WARM, d * 0.8, w - 0.6)
+        if hot:
+            # Kamera an der gegenueberliegenden Wand (1 m Abstand), etwas davor, Blick in die Nische
+            center = q - n * (d / 2)
+            other = leaves["L" if side == "R" else "R"]
+            x_cam = inner_x(other, 13.0)
+            x_cam -= math.copysign(1.0, x_cam)
+            cams["A4-nische"] = (Vector((x_cam, yc - 12.0, 13.0)), center, 28)
+
+
+def crease_line(leaves):
+    """Patina-Lichtlinie in der Kerbe, wo sich die Blaetter treffen."""
+    glow = material("Patina-Licht", (0.0, 0.0, 0.0), rough=1.0, emission=normalized(PATINA), strength=3.0)
+    zt = next(z / 10 for z in range(5, 80) if gap(leaves, z / 10) >= 0.5)
+    bm = bmesh.new()
+    bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=16, radius1=0.12, radius2=0.12, depth=A_DEPTH,
+                          matrix=Matrix.Translation((0.0, A_DEPTH / 2, zt)) @ Matrix.Rotation(math.radians(90), 4, "X"))
+    mesh_object("Patina-Linie", bm, glow)
+
+
+def glass_material():
+    """Vitrinenglas fuer den Rohbau: ueber Alpha durchsichtig statt echter Brechung,
+    sonst blockiert Cycles (ohne Kaustiken) das Licht und das Objekt darin bleibt schwarz."""
+    m = material("Glas", (0.9, 0.95, 0.95), rough=0.02)
+    bsdf = next(n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    bsdf.inputs["Alpha"].default_value = 0.12
+    return m
+
+
+def gallery(leaves, mats, cuts, cams, interior):
+    """Rohbau v2: begehbarer Steg, senkrechtes Galerieband in beiden Waenden, Projekte als
+    Nischen (N), Grossbilder auf den Waenden (G) oder Vitrinen auf dem Steg (V)."""
+    X, o = Vector((1.0, 0.0, 0.0)), Vector((0.0, 0.0, 0.0))
+    xb = {side: abs(inner_x(leaves[side], WALK_Z + BAND_H)) for side in leaves}
+    print(f"[A] Steg auf {WALK_Z} m Hoehe, Galeriegang {xb['L'] + xb['R']:.2f} m breit, Band {BAND_H} m hoch")
+    patina = material("Patina-Licht", (0.0, 0.0, 0.0), rough=1.0, emission=normalized(PATINA), strength=4.0)
+
+    for side in leaves:
+        s = 1.0 if side == "R" else -1.0
+        x_in = abs(inner_x(leaves[side], WALK_Z - 0.6)) - 1.0
+        # Senkrechte Galeriewand: schneidet die schraege Wand bis zur Bandhoehe weg
+        oriented_box(f"Band-{side}", o, X, Y_AXIS, Z_AXIS, tuple(sorted((s * x_in, s * xb[side]))),
+                     (BAND_Y0, A_DEPTH + 1.0), (WALK_Z - 0.6, WALK_Z + BAND_H), coll=cuts[side])
+        # Patina-Lichtband am Fuss der Galeriewand
+        oriented_box(f"Lichtband-{side}", o, X, Y_AXIS, Z_AXIS, tuple(sorted((s * (xb[side] - 0.12), s * (xb[side] - 0.02)))),
+                     (BAND_Y0, A_DEPTH), (WALK_Z, WALK_Z + 0.05), mat=patina)
+    width = max(xb.values()) + 0.6
+    oriented_box("Steg", o, X, Y_AXIS, Z_AXIS, (-width, width), (WALK_Y0, A_DEPTH), (WALK_Z - 0.5, WALK_Z), mat=mats["floor"])
+
+    eye = WALK_Z + 1.7
+    p = INTERIORS[interior]
+    cams[f"{p}1-gang"] = ((0.0, 8.0, eye), (0.0, 70.0, WALK_Z + 3.2), 22)
+    if interior == "nischen":
+        cams["S0-eingang"] = ((0.0, -22.0, WALK_Z + 2.5), (0.0, 30.0, WALK_Z + 2.0), 26)
+    if interior == "bilder":
+        image = material("Grossbild", (0.0, 0.0, 0.0), rough=1.0, emission=(1.0, 0.97, 0.92), strength=1.0)
+        image_hot = material("Grossbild-aktiv", (0.0, 0.0, 0.0), rough=1.0, emission=(1.0, 0.97, 0.92), strength=1.6)
+    if interior == "vitrinen":
+        glass = glass_material()
+
+    for i, (yc, side, hot) in enumerate(A_NICHES, start=1):
+        s = 1.0 if side == "R" else -1.0
+        xw = xb[side]
+        if interior == "nischen":
+            nw, nh, nd, nz = 2.0, 2.2, 1.0, WALK_Z + 0.7
+            oriented_box(f"Nische-{i}", o, X, Y_AXIS, Z_AXIS, tuple(sorted((s * (xw - 1.0), s * (xw + nd)))),
+                         (yc - nw / 2, yc + nw / 2), (nz, nz + nh), coll=cuts[side])
+            oriented_box(f"Bild-{i}", o, X, Y_AXIS, Z_AXIS, tuple(sorted((s * (xw + nd - 0.05), s * (xw + nd - 0.02)))),
+                         (yc - nw / 2 + 0.25, yc + nw / 2 - 0.25), (nz + 0.25, nz + nh - 0.3), mat=mats["panel"])
+            add_area(f"Nischenlicht-{i}", (s * (xw + nd / 2), yc, nz + nh - 0.04), (0.0, 0.0, 0.0),
+                     180 if hot else 60, WARM, nd * 0.8, nw - 0.4)
+            if hot:
+                cams[f"{p}2-nah"] = ((-s * (xw - 1.4), yc - 6.5, eye - 0.05), (s * (xw + 0.6), yc, nz + nh / 2), 30)
+        elif interior == "bilder":
+            # Grosses Lichtbild, das der Kruemmung der Wand oberhalb des Galeriebands folgt
+            za, zb, half = WALK_Z + BAND_H + 0.8, WALK_Z + BAND_H + 8.8, 5.0
+            bm = bmesh.new()
+            rows = []
+            for k in range(25):
+                q, _, n = wall_frame(leaves[side], za + (zb - za) * k / 24)
+                pt = q + n * 0.06
+                rows.append((bm.verts.new((pt.x, yc - half, pt.z)), bm.verts.new((pt.x, yc + half, pt.z))))
+            for (a0, a1), (b0, b1) in zip(rows, rows[1:]):
+                bm.faces.new((a0, a1, b1, b0))
+            mesh_object(f"Grossbild-{i}", bm, image_hot if hot else image)
+            if hot:
+                # Kamera schwebt frontal vor das Bild (entlang der Wandnormale), leicht davor
+                q, _, n = wall_frame(leaves[side], (za + zb) / 2)
+                q.y = yc
+                cams[f"{p}2-nah"] = (q + n * 22.0 - Y_AXIS * 3.0, q, 28)
+        else:
+            vx = s * (xw - 1.5)
+            oriented_box(f"Sockel-{i}", o, X, Y_AXIS, Z_AXIS, (vx - 0.55, vx + 0.55), (yc - 0.55, yc + 0.55),
+                         (WALK_Z, WALK_Z + 1.0), mat=mats["clay"])
+            oriented_box(f"Vitrine-{i}", o, X, Y_AXIS, Z_AXIS, (vx - 0.5, vx + 0.5), (yc - 0.5, yc + 0.5),
+                         (WALK_Z + 1.0, WALK_Z + 2.0), mat=glass)
+            bm = bmesh.new()
+            bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=0.26,
+                                      matrix=Matrix.Translation((vx, yc, WALK_Z + 1.26)))
+            for f in bm.faces:
+                f.smooth = True
+            mesh_object(f"Objekt-{i}", bm, mats["panel"])
+            add_area(f"Spot-{i}", (vx, yc, WALK_Z + 4.4), (0.0, 0.0, 0.0), 420 if hot else 160, WARM, 1.2, 1.2)
+            if hot:
+                cams[f"{p}2-nah"] = ((-s * (xw - 1.6), yc - 6.0, eye + 0.1), (vx, yc, WALK_Z + 1.4), 32)
+
+
+def build_schlucht(interior="none"):
     clear_scene()
     leaves = read_leaves(A_SCALE)
     xs = [x for p in leaves.values() for x, _ in p]
@@ -449,25 +578,13 @@ def build_schlucht():
         add_bevel(ob, A_BEVEL)
         walls[side] = ob
 
-    w, h, d, zc = A_NICHE["w"], A_NICHE["h"], A_NICHE["d"], A_NICHE["zc"]
     cuts = {side: cut_collection(f"Schnitt-{side}") for side in walls}
-    cams = dict(A_CAMERAS)
-    for i, (yc, side, hot) in enumerate(A_NICHES, start=1):
-        q, t, n = wall_frame(leaves[side], zc)
-        q.y = yc
-        # Nische steht senkrecht zur Wand, damit die Oeffnung ein sauberes Rechteck bleibt
-        oriented_box(f"Schnitt-{i}", q, n, Y_AXIS, t, (-d, 1.0), (-w / 2, w / 2), (-h / 2, h / 2), coll=cuts[side])
-        oriented_box(f"Bild-{i}", q, n, Y_AXIS, t, (-d + 0.02, -d + 0.05), (-w / 2 + 0.35, w / 2 - 0.35),
-                     (-h / 2 + 0.45, h / 2 - 0.55), mat=mats["panel"])
-        add_area(f"Nischenlicht-{i}", q - n * (d / 2) + t * (h / 2 - 0.08), basis_euler(n, t),
-                 600 if hot else 160, WARM, d * 0.8, w - 0.6)
-        if hot:
-            # Kamera an der gegenueberliegenden Wand (1 m Abstand), etwas davor, Blick in die Nische
-            center = q - n * (d / 2)
-            other = leaves["L" if side == "R" else "R"]
-            x_cam = inner_x(other, 13.0)
-            x_cam -= math.copysign(1.0, x_cam)
-            cams["A4-nische"] = (Vector((x_cam, yc - 12.0, 13.0)), center, 28)
+    if interior == "none":
+        cams = dict(A_CAMERAS)
+        wall_niches(leaves, mats, cuts, cams)
+    else:
+        cams = {}
+        gallery(leaves, mats, cuts, cams, interior)
     for side, ob in walls.items():
         add_cut(ob, cuts[side])
     finish(walls.values())
@@ -475,14 +592,8 @@ def build_schlucht():
         finish([], c)
 
     floor_plane(mats["floor"], 600.0, (0.0, A_DEPTH, 0.0))
-
-    # Patina-Lichtlinie in der Kerbe, wo sich die Blaetter treffen
-    glow = material("Patina-Licht", (0.0, 0.0, 0.0), rough=1.0, emission=normalized(PATINA), strength=3.0)
-    zt = next(z / 10 for z in range(5, 80) if gap(leaves, z / 10) >= 0.5)
-    bm = bmesh.new()
-    bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=16, radius1=0.12, radius2=0.12, depth=A_DEPTH,
-                          matrix=Matrix.Translation((0.0, A_DEPTH / 2, zt)) @ Matrix.Rotation(math.radians(90), 4, "X"))
-    mesh_object("Patina-Linie", bm, glow)
+    if interior == "none":
+        crease_line(leaves)
 
     set_world((0.012, 0.02, 0.024), 1.0)
     add_light("Sonne", "SUN", (0.0, 0.0, 80.0), (math.radians(25), math.radians(12), 0.0), 2.5,
@@ -575,6 +686,8 @@ def parse_args():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     p = argparse.ArgumentParser()
     p.add_argument("--variant", choices=["A", "B", "all"], default="all")
+    p.add_argument("--interior", choices=["none", "all", *INTERIORS], default="none",
+                   help="nur Variante A: Steg + Galerieband mit Nischen, Grossbildern oder Vitrinen (Rohbau v2)")
     p.add_argument("--quality", choices=sorted(QUALITY), default="preview")
     p.add_argument("--views", default="all")
     p.add_argument("--no-render", action="store_true")
@@ -583,19 +696,25 @@ def parse_args():
 
 def main():
     args = parse_args()
-    builders = {"A": ("schlucht", build_schlucht), "B": ("rotunde", build_rotunde)}
-    variants = ["A", "B"] if args.variant == "all" else [args.variant]
+    jobs = []  # (Variante, Bezeichnung, Bau-Funktion, Rohbau-Version)
+    if args.variant in ("A", "all"):
+        for it in (list(INTERIORS) if args.interior == "all" else [args.interior]):
+            if it == "none":
+                jobs.append(("A", "schlucht", build_schlucht, "rohbau-v1"))
+            else:
+                jobs.append(("A", f"schlucht-{it}", lambda it=it: build_schlucht(it), "rohbau-v2"))
+    if args.variant in ("B", "all"):
+        jobs.append(("B", "rotunde", build_rotunde, "rohbau-v1"))
     wanted = None if args.views == "all" else set(args.views.split(","))
-    out_dir = os.path.join(RENDER_DIR, "rohbau-v1" if args.quality == "final" else "rohbau-v1-vorschau")
-    os.makedirs(out_dir, exist_ok=True)
     os.makedirs(BLEND_DIR, exist_ok=True)
     t_all = time.time()
-    for v in variants:
-        label, build = builders[v]
+    for v, label, build, version in jobs:
+        out_dir = os.path.join(RENDER_DIR, version if args.quality != "preview" else version + "-vorschau")
+        os.makedirs(out_dir, exist_ok=True)
         t0 = time.time()
         cams = build()
         setup_render(args.quality)
-        blend = os.path.join(BLEND_DIR, f"rohbau-v1-{v}-{label}.blend")
+        blend = os.path.join(BLEND_DIR, f"{version}-{v}-{label}.blend")
         bpy.ops.wm.save_as_mainfile(filepath=blend, compress=True)
         print(f"[{v}] Szene gebaut und gespeichert in {time.time() - t0:.1f} s: {blend}", flush=True)
         if args.no_render:
