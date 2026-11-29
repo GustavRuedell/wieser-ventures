@@ -1,0 +1,615 @@
+"""
+wieser.ventures - 3D-Raum, Rohbau v1 (graues Modell / Clay)
+Zweck: Proportionen, Raumgefuehl und Kamerafahrt pruefen, bevor Materialien und Licht kommen.
+
+Zwei Varianten, beide aus dem echten Logo (assets/logo/wieser-ventures-zeichen.svg):
+  A "Schlucht"  - der Raum entsteht AUS dem Zeichen: die Blaetter werden zu riesigen Waenden,
+                  die Kamera fliegt ins V hinein, Nischen liegen in den Waenden.
+  B "Rotunde"   - das Zeichen steht als Skulptur IN einem runden Raum, Licht faellt von oben,
+                  Nischen liegen ringsum in der Wand.
+
+Aufruf (PowerShell, im Projektordner):
+  & "C:/Program Files/Blender Foundation/Blender 5.3/blender.exe" --background --factory-startup `
+      --python-exit-code 1 --python 3d/scripts/rohbau.py -- --variant all --quality preview
+
+Optionen nach "--":
+  --variant A|B|all         welche Variante (Standard: all)
+  --quality preview|final   Vorschau 800x450 / 32 Samples, final 1600x900 / 192 Samples
+  --views A1,B2             nur diese Ansichten rendern (Standard: alle)
+  --no-render               nur Szene bauen und .blend speichern
+
+Achsen: X nach rechts, Y in die Tiefe (Blickrichtung), Z nach oben. Masse in Metern.
+"""
+import argparse
+import math
+import os
+import re
+import sys
+import time
+
+import bmesh
+import bpy
+from mathutils import Matrix, Vector
+
+try:
+    HERE = os.path.dirname(os.path.abspath(__file__))
+except NameError:
+    HERE = os.path.join(os.getcwd(), "3d", "scripts")
+ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
+SVG_PATH = os.path.join(ROOT, "assets", "logo", "wieser-ventures-zeichen.svg")
+BLEND_DIR = os.path.join(ROOT, "3d", "blend")
+RENDER_DIR = os.path.join(ROOT, "3d", "renders")
+
+ARC_SEGMENTS = 72  # Stuetzpunkte pro Kreisbogen des Logos
+Y_AXIS = Vector((0.0, 1.0, 0.0))
+Z_AXIS = Vector((0.0, 0.0, 1.0))
+
+# ------------------------------------------------------------------ Variante A: Schlucht
+A_SCALE = 1.0      # 1 Logo-Einheit = 1 m -> Zeichen 80 m breit, 36 m hoch
+A_DEPTH = 100.0    # Laenge der Schlucht
+A_RING = 2.0       # Unterteilung der Waende entlang Y
+A_BEVEL = 0.25
+A_NICHE = {"w": 3.2, "h": 4.0, "d": 2.4, "zc": 10.5}
+A_NICHES = [(20.0, "L", False), (34.0, "R", True), (48.0, "L", False), (62.0, "R", False), (76.0, "L", False)]
+A_CAMERAS = {
+    "A0-uebersicht": ((-62.0, -92.0, 52.0), (0.0, 38.0, 6.0), 30),
+    "A1-zeichen": ((0.0, -150.0, 9.0), (0.0, 0.0, 17.0), 55),
+    "A2-anflug": ((0.0, -26.0, 13.0), (0.0, 40.0, 12.5), 24),
+    "A3-schlucht": ((0.0, 6.0, 11.5), (0.0, 80.0, 14.0), 20),
+    # A4-nische wird aus der hervorgehobenen Nische berechnet
+}
+
+# ------------------------------------------------------------------ Variante B: Rotunde
+B_R = 15.0          # Innenradius des Raums
+B_WALL = 1.4        # Wandstaerke
+B_H = 9.0           # Raumhoehe
+B_OCULUS = 4.0      # Radius der Deckenoeffnung
+B_SCALE = 0.09      # 1 Logo-Einheit = 9 cm -> Skulptur 7,2 m breit, 3,25 m hoch
+B_DEPTH = 1.0       # Tiefe der Skulptur
+B_BEVEL = 0.03
+B_NICHE = {"w": 2.2, "z": (1.1, 4.1), "d": 0.9}
+B_NICHES = [(-80.0, False), (-40.0, False), (0.0, False), (40.0, True), (80.0, False)]  # Winkel ab +Y
+B_CAMERAS = {
+    "B0-uebersicht": ((0.0, -14.2, 8.3), (0.0, 3.5, 0.0), 16),
+    "B1-zeichen": ((0.0, -13.2, 2.0), (0.0, 4.0, 2.4), 24),
+    "B2-rundgang": ((-8.5, -5.5, 3.2), (0.5, 3.0, 1.6), 26),
+    # B3-nische wird aus der hervorgehobenen Nische berechnet
+}
+
+QUALITY = {
+    "preview": {"res": (800, 450), "samples": 32},
+    "final": {"res": (1600, 900), "samples": 192},
+}
+
+
+def srgb(hexstr):
+    """Hex-Farbe (sRGB) in lineares RGB umrechnen."""
+    h = hexstr.lstrip("#")
+    c = [int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    return tuple(x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in c)
+
+
+def normalized(rgb):
+    m = max(rgb)
+    return tuple(c / m for c in rgb)
+
+
+PETROL = srgb("#156082")
+PATINA = srgb("#5fa894")
+WARM = (1.0, 0.78, 0.55)
+
+
+# ------------------------------------------------------------------ SVG lesen
+NUM = r"-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
+
+
+def arc_points(x1, y1, rx, ry, rot, large, sweep, x2, y2, n):
+    """SVG-Bogen (Endpunkt-Schreibweise) in Punkte umrechnen, nach SVG-Spezifikation F.6.5."""
+    if abs(rx - ry) > 1e-9 or abs(rot) > 1e-9:
+        raise ValueError("Nur Kreisboegen ohne Drehung werden unterstuetzt")
+    r = rx
+    dx, dy = (x1 - x2) / 2.0, (y1 - y2) / 2.0
+    lam = (dx * dx + dy * dy) / (r * r)
+    if lam > 1.0:
+        r *= math.sqrt(lam)
+    coef = math.sqrt(max(0.0, (r * r - dx * dx - dy * dy) / (dx * dx + dy * dy)))
+    if large == sweep:
+        coef = -coef
+    cxp, cyp = coef * dy, -coef * dx
+    cx, cy = cxp + (x1 + x2) / 2.0, cyp + (y1 + y2) / 2.0
+    t1 = math.atan2((dy - cyp) / r, (dx - cxp) / r)
+    t2 = math.atan2((-dy - cyp) / r, (-dx - cxp) / r)
+    dt = t2 - t1
+    if sweep and dt < 0:
+        dt += 2 * math.pi
+    elif not sweep and dt > 0:
+        dt -= 2 * math.pi
+    return [(cx + r * math.cos(t1 + dt * i / n), cy + r * math.sin(t1 + dt * i / n)) for i in range(n + 1)]
+
+
+def parse_path(d):
+    toks = re.findall(r"[A-Za-z]|" + NUM, d)
+    pts, cur, i = [], None, 0
+    while i < len(toks):
+        t = toks[i]
+        if t == "M":
+            cur = (float(toks[i + 1]), float(toks[i + 2]))
+            pts.append(cur)
+            i += 3
+        elif t == "A":
+            rx, ry, rot, large, sweep, x2, y2 = (float(v) for v in toks[i + 1:i + 8])
+            seg = arc_points(cur[0], cur[1], rx, ry, rot, int(large), int(sweep), x2, y2, ARC_SEGMENTS)
+            pts.extend(seg[1:])
+            cur = (x2, y2)
+            i += 8
+        elif t in "Zz":
+            i += 1
+        else:
+            raise ValueError(f"Pfadbefehl {t!r} wird nicht unterstuetzt")
+    if len(pts) > 1 and math.dist(pts[0], pts[-1]) < 1e-6:
+        pts.pop()
+    return pts
+
+
+def read_leaves(scale):
+    """Beide Blaetter als (x, z)-Polygone in Metern; der Treffpunkt unten liegt bei (0, 0)."""
+    with open(SVG_PATH, encoding="utf-8") as fh:
+        txt = fh.read()
+    if "transform" in txt:
+        raise RuntimeError("SVG enthaelt transform - Skript muss angepasst werden")
+    leaves = [parse_path(d) for d in re.findall(r'<path\b[^>]*?\sd="([^"]+)"', txt)]
+    if len(leaves) != 2:
+        raise RuntimeError(f"Erwartet 2 Blaetter im SVG, gefunden: {len(leaves)}")
+    by = max(y for leaf in leaves for _, y in leaf)
+    low = [x for leaf in leaves for x, y in leaf if abs(y - by) < 1e-6]
+    bx = sum(low) / len(low)
+    conv = [[((x - bx) * scale, (by - y) * scale) for x, y in leaf] for leaf in leaves]
+    conv.sort(key=lambda leaf: sum(p[0] for p in leaf))
+    return {"L": conv[0], "R": conv[1]}
+
+
+def inner_x(poly, z):
+    """X-Position der inneren Wand (zur Mitte hin) auf Hoehe z."""
+    xs = []
+    for (xa, za), (xb, zb) in zip(poly, poly[1:] + poly[:1]):
+        if za != zb and min(za, zb) <= z <= max(za, zb):
+            xs.append(xa + (z - za) / (zb - za) * (xb - xa))
+    if not xs:
+        raise ValueError(f"Hoehe {z} liegt ausserhalb des Blatts")
+    return min(xs, key=abs)
+
+
+def gap(leaves, z):
+    return abs(inner_x(leaves["L"], z)) + abs(inner_x(leaves["R"], z))
+
+
+def wall_frame(poly, zc):
+    """Punkt auf der Innenwand bei Hoehe zc, Tangente t (nach oben) und Normale n (zum Spalt hin)."""
+    a = Vector((inner_x(poly, zc - 0.5), 0.0, zc - 0.5))
+    b = Vector((inner_x(poly, zc + 0.5), 0.0, zc + 0.5))
+    q = Vector((inner_x(poly, zc), 0.0, zc))
+    t = (b - a).normalized()
+    n = Vector((-t.z, 0.0, t.x))
+    if n.x * q.x > 0:
+        n = -n
+    return q, t, n
+
+
+# ------------------------------------------------------------------ Bausteine
+def clear_scene():
+    for ob in list(bpy.data.objects):
+        bpy.data.objects.remove(ob, do_unlink=True)
+    for coll in (bpy.data.meshes, bpy.data.materials, bpy.data.lights, bpy.data.cameras, bpy.data.collections):
+        for block in list(coll):
+            coll.remove(block)
+
+
+def material(name, color, rough=0.5, metal=0.0, emission=None, strength=0.0):
+    m = bpy.data.materials.new(name)
+    if m.node_tree is None:
+        m.use_nodes = True
+    nt = m.node_tree
+    bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+    if bsdf is None:
+        nt.nodes.clear()
+        out = nt.nodes.new("ShaderNodeOutputMaterial")
+        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+        nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+    bsdf.inputs["Base Color"].default_value = (*color, 1.0)
+    bsdf.inputs["Roughness"].default_value = rough
+    bsdf.inputs["Metallic"].default_value = metal
+    if emission:
+        bsdf.inputs["Emission Color"].default_value = (*emission, 1.0)
+        bsdf.inputs["Emission Strength"].default_value = strength
+    m.diffuse_color = (*color, 1.0)
+    return m
+
+
+def link(ob, coll=None):
+    (coll or bpy.context.scene.collection).objects.link(ob)
+    return ob
+
+
+def make_outward(bm):
+    """Flaechen nach aussen ausrichten. Nach dem Verschieben von Punkten sind gespeicherte
+    Normalen veraltet; ohne das schneidet der Boolean-Schnitt gespiegelte Koerper nicht."""
+    bm.normal_update()
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    bm.normal_update()
+    if bm.calc_volume(signed=True) < 0:
+        bmesh.ops.reverse_faces(bm, faces=bm.faces[:])
+        bm.normal_update()
+
+
+def mesh_object(name, bm, mat=None, coll=None):
+    me = bpy.data.meshes.new(name)
+    bm.to_mesh(me)
+    bm.free()
+    if mat:
+        me.materials.append(mat)
+    return link(bpy.data.objects.new(name, me), coll)
+
+
+def oriented_box(name, origin, ax_u, ax_v, ax_w, u, v, w, mat=None, coll=None):
+    """Quader origin + a*ax_u + b*ax_v + c*ax_w mit a in u=(min, max), b in v, c in w."""
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1.0)
+    for vert in bm.verts:
+        a = u[1] if vert.co.x > 0 else u[0]
+        b = v[1] if vert.co.y > 0 else v[0]
+        c = w[1] if vert.co.z > 0 else w[0]
+        vert.co = origin + ax_u * a + ax_v * b + ax_w * c
+    make_outward(bm)
+    return mesh_object(name, bm, mat, coll)
+
+
+def leaf_prism(name, poly, mat, y0, y1, ring_step):
+    """Blattform entlang Y hochziehen (mit Ringen fuer saubere Schattierung)."""
+    bm = bmesh.new()
+    steps = max(1, round((y1 - y0) / ring_step))
+    rings = [[bm.verts.new((x, y0 + (y1 - y0) * k / steps, z)) for x, z in poly] for k in range(steps + 1)]
+    bm.faces.new(rings[0])
+    bm.faces.new(list(reversed(rings[-1])))
+    n = len(poly)
+    for a, b in zip(rings, rings[1:]):
+        for i in range(n):
+            j = (i + 1) % n
+            bm.faces.new((a[i], a[j], b[j], b[i]))
+    make_outward(bm)
+    return mesh_object(name, bm, mat)
+
+
+def ring_solid(name, r_in, r_out, z0, z1, segs, mat):
+    """Ringfoermiger Koerper (Rundwand oder Decke mit Oeffnung)."""
+    bm = bmesh.new()
+
+    def circle(r, z):
+        return [bm.verts.new((r * math.sin(2 * math.pi * i / segs), r * math.cos(2 * math.pi * i / segs), z))
+                for i in range(segs)]
+
+    ib, it, ob_, ot = circle(r_in, z0), circle(r_in, z1), circle(r_out, z0), circle(r_out, z1)
+    for i in range(segs):
+        j = (i + 1) % segs
+        bm.faces.new((ib[i], ib[j], it[j], it[i]))
+        bm.faces.new((ob_[i], ot[i], ot[j], ob_[j]))
+        bm.faces.new((it[i], it[j], ot[j], ot[i]))
+        bm.faces.new((ib[i], ob_[i], ob_[j], ib[j]))
+    make_outward(bm)
+    return mesh_object(name, bm, mat)
+
+
+def flat_ring(name, r_in, r_out, z, segs, mat):
+    bm = bmesh.new()
+    inner = [bm.verts.new((r_in * math.sin(2 * math.pi * i / segs), r_in * math.cos(2 * math.pi * i / segs), z))
+             for i in range(segs)]
+    outer = [bm.verts.new((r_out * math.sin(2 * math.pi * i / segs), r_out * math.cos(2 * math.pi * i / segs), z))
+             for i in range(segs)]
+    for i in range(segs):
+        j = (i + 1) % segs
+        bm.faces.new((inner[i], inner[j], outer[j], outer[i]))
+    return mesh_object(name, bm, mat)
+
+
+def add_bevel(ob, width):
+    bev = ob.modifiers.new("Kante", "BEVEL")
+    bev.width = width
+    bev.segments = 4
+    bev.limit_method = "ANGLE"
+    bev.angle_limit = math.radians(30)
+
+
+def add_cut(ob, coll):
+    b = ob.modifiers.new("Nischen", "BOOLEAN")
+    b.operation = "DIFFERENCE"
+    b.solver = "EXACT"
+    b.operand_type = "COLLECTION"
+    b.collection = coll
+
+
+def apply_modifiers(ob):
+    dg = bpy.context.evaluated_depsgraph_get()
+    me = bpy.data.meshes.new_from_object(ob.evaluated_get(dg))
+    old = ob.data
+    ob.modifiers.clear()
+    ob.data = me
+    bpy.data.meshes.remove(old)
+
+
+def smooth_by_angle(ob, angle_deg=35):
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    limit = math.radians(angle_deg)
+    for f in bm.faces:
+        f.smooth = True
+    for e in bm.edges:
+        e.smooth = len(e.link_faces) == 2 and e.calc_face_angle(0.0) < limit
+    bm.to_mesh(ob.data)
+    bm.free()
+
+
+def finish(obs, cut_coll=None):
+    for ob in obs:
+        apply_modifiers(ob)
+        smooth_by_angle(ob)
+    if cut_coll:
+        for ob in list(cut_coll.objects):
+            bpy.data.objects.remove(ob, do_unlink=True)
+        bpy.data.collections.remove(cut_coll)
+
+
+def cut_collection(name):
+    c = bpy.data.collections.new(name)
+    bpy.context.scene.collection.children.link(c)
+    return c
+
+
+def basis_euler(x_axis, z_axis):
+    x, z = x_axis.normalized(), z_axis.normalized()
+    return Matrix((x, z.cross(x), z)).transposed().to_euler()
+
+
+def add_light(name, kind, loc, rot, energy, color, **props):
+    ld = bpy.data.lights.new(name, kind)
+    ld.energy = energy
+    ld.color = color
+    for k, v in props.items():
+        setattr(ld, k, v)
+    ob = link(bpy.data.objects.new(name, ld))
+    ob.location = loc
+    ob.rotation_euler = rot
+    try:
+        ob.visible_camera = False
+    except AttributeError:
+        pass
+    return ob
+
+
+def add_area(name, loc, rot, energy, color, size_x, size_y):
+    return add_light(name, "AREA", loc, rot, energy, color, shape="RECTANGLE", size=size_x, size_y=size_y)
+
+
+def set_world(color, strength):
+    w = bpy.data.worlds.new("Welt")
+    bpy.context.scene.world = w
+    if w.node_tree is None:
+        w.use_nodes = True
+    nt = w.node_tree
+    bg = next((n for n in nt.nodes if n.type == "BACKGROUND"), None)
+    if bg is None:
+        nt.nodes.clear()
+        out = nt.nodes.new("ShaderNodeOutputWorld")
+        bg = nt.nodes.new("ShaderNodeBackground")
+        nt.links.new(bg.outputs["Background"], out.inputs["Surface"])
+    bg.inputs["Color"].default_value = (*color, 1.0)
+    bg.inputs["Strength"].default_value = strength
+
+
+def add_camera(name, loc, target, lens):
+    cd = bpy.data.cameras.new(name)
+    cd.lens = lens
+    cd.sensor_width = 36.0
+    cd.sensor_fit = "HORIZONTAL"
+    cd.clip_start = 0.05
+    cd.clip_end = 5000.0
+    ob = link(bpy.data.objects.new(name, cd))
+    ob.location = Vector(loc)
+    ob.rotation_euler = (Vector(target) - Vector(loc)).to_track_quat("-Z", "Y").to_euler()
+    return ob
+
+
+def floor_plane(mat, size, center):
+    bm = bmesh.new()
+    bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=size)
+    bmesh.ops.translate(bm, verts=bm.verts[:], vec=center)
+    return mesh_object("Boden", bm, mat)
+
+
+def base_materials():
+    return {
+        "clay": material("Ton", (0.38, 0.36, 0.33), rough=0.55),
+        "floor": material("Boden", (0.03, 0.03, 0.03), rough=0.3),
+        "panel": material("Bildflaeche", (0.75, 0.73, 0.70), rough=0.8),
+    }
+
+
+# ------------------------------------------------------------------ Variante A
+def build_schlucht():
+    clear_scene()
+    leaves = read_leaves(A_SCALE)
+    xs = [x for p in leaves.values() for x, _ in p]
+    zs = [z for p in leaves.values() for _, z in p]
+    print(f"[A] Zeichen {max(xs) - min(xs):.1f} m breit, {max(zs):.1f} m hoch, Schlucht {A_DEPTH:.0f} m lang")
+    for z in (2, 5, 8, 11.5, 15, 20, 30):
+        print(f"    Spalt auf {z:5.1f} m Hoehe: {gap(leaves, z):6.2f} m")
+    mats = base_materials()
+
+    walls = {}
+    for side, poly in leaves.items():
+        ob = leaf_prism(f"Blatt-{side}", poly, mats["clay"], 0.0, A_DEPTH, A_RING)
+        add_bevel(ob, A_BEVEL)
+        walls[side] = ob
+
+    w, h, d, zc = A_NICHE["w"], A_NICHE["h"], A_NICHE["d"], A_NICHE["zc"]
+    cuts = {side: cut_collection(f"Schnitt-{side}") for side in walls}
+    cams = dict(A_CAMERAS)
+    for i, (yc, side, hot) in enumerate(A_NICHES, start=1):
+        q, t, n = wall_frame(leaves[side], zc)
+        q.y = yc
+        # Nische steht senkrecht zur Wand, damit die Oeffnung ein sauberes Rechteck bleibt
+        oriented_box(f"Schnitt-{i}", q, n, Y_AXIS, t, (-d, 1.0), (-w / 2, w / 2), (-h / 2, h / 2), coll=cuts[side])
+        oriented_box(f"Bild-{i}", q, n, Y_AXIS, t, (-d + 0.02, -d + 0.05), (-w / 2 + 0.35, w / 2 - 0.35),
+                     (-h / 2 + 0.45, h / 2 - 0.55), mat=mats["panel"])
+        add_area(f"Nischenlicht-{i}", q - n * (d / 2) + t * (h / 2 - 0.08), basis_euler(n, t),
+                 600 if hot else 160, WARM, d * 0.8, w - 0.6)
+        if hot:
+            # Kamera an der gegenueberliegenden Wand (1 m Abstand), etwas davor, Blick in die Nische
+            center = q - n * (d / 2)
+            other = leaves["L" if side == "R" else "R"]
+            x_cam = inner_x(other, 13.0)
+            x_cam -= math.copysign(1.0, x_cam)
+            cams["A4-nische"] = (Vector((x_cam, yc - 12.0, 13.0)), center, 28)
+    for side, ob in walls.items():
+        add_cut(ob, cuts[side])
+    finish(walls.values())
+    for c in cuts.values():
+        finish([], c)
+
+    floor_plane(mats["floor"], 600.0, (0.0, A_DEPTH, 0.0))
+
+    # Patina-Lichtlinie in der Kerbe, wo sich die Blaetter treffen
+    glow = material("Patina-Licht", (0.0, 0.0, 0.0), rough=1.0, emission=normalized(PATINA), strength=3.0)
+    zt = next(z / 10 for z in range(5, 80) if gap(leaves, z / 10) >= 0.5)
+    bm = bmesh.new()
+    bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=16, radius1=0.12, radius2=0.12, depth=A_DEPTH,
+                          matrix=Matrix.Translation((0.0, A_DEPTH / 2, zt)) @ Matrix.Rotation(math.radians(90), 4, "X"))
+    mesh_object("Patina-Linie", bm, glow)
+
+    set_world((0.012, 0.02, 0.024), 1.0)
+    add_light("Sonne", "SUN", (0.0, 0.0, 80.0), (math.radians(25), math.radians(12), 0.0), 2.5,
+              (1.0, 0.95, 0.88), angle=math.radians(6))
+    add_area("Ende", (0.0, A_DEPTH + 6.0, 18.0), (math.radians(-90), 0.0, 0.0), 15000, normalized(PETROL), 26.0, 30.0)
+    return {name: add_camera(name, *spec) for name, spec in cams.items()}
+
+
+# ------------------------------------------------------------------ Variante B
+def build_rotunde():
+    clear_scene()
+    leaves = read_leaves(B_SCALE)
+    xs = [x for p in leaves.values() for x, _ in p]
+    zs = [z for p in leaves.values() for _, z in p]
+    print(f"[B] Skulptur {max(xs) - min(xs):.1f} m breit, {max(zs):.2f} m hoch; Raum {2 * B_R:.0f} m Durchmesser, {B_H:.0f} m hoch")
+    mats = base_materials()
+
+    sculpture = []
+    for side, poly in leaves.items():
+        ob = leaf_prism(f"Skulptur-{side}", poly, mats["clay"], -B_DEPTH / 2, B_DEPTH / 2, B_DEPTH)
+        add_bevel(ob, B_BEVEL)
+        sculpture.append(ob)
+    finish(sculpture)
+
+    wall = ring_solid("Rundwand", B_R, B_R + B_WALL, 0.0, B_H, 192, mats["clay"])
+    ceiling = ring_solid("Decke", B_OCULUS, B_R + B_WALL, B_H, B_H + 0.6, 192, mats["clay"])
+    w, (z0, z1), d = B_NICHE["w"], B_NICHE["z"], B_NICHE["d"]
+    cuts = cut_collection("Schnitt-Wand")
+    cams = dict(B_CAMERAS)
+    for i, (phi, hot) in enumerate(B_NICHES, start=1):
+        a = math.radians(phi)
+        r_hat = Vector((math.sin(a), math.cos(a), 0.0))      # nach aussen
+        s_hat = Vector((math.cos(a), -math.sin(a), 0.0))     # entlang der Wand
+        q = r_hat * B_R
+        oriented_box(f"Schnitt-{i}", q, r_hat, s_hat, Z_AXIS, (-1.0, d), (-w / 2, w / 2), (z0, z1), coll=cuts)
+        oriented_box(f"Bild-{i}", q, r_hat, s_hat, Z_AXIS, (d - 0.05, d - 0.02), (-w / 2 + 0.25, w / 2 - 0.25),
+                     (z0 + 0.35, z1 - 0.45), mat=mats["panel"])
+        add_area(f"Nischenlicht-{i}", q + r_hat * (d / 2) + Z_AXIS * (z1 - 0.06), basis_euler(r_hat, Z_AXIS),
+                 300 if hot else 110, WARM, d * 0.8, w - 0.5)
+        if hot:
+            center = q + r_hat * (d / 2) + Z_AXIS * ((z0 + z1) / 2)
+            cams["B3-nische"] = (q - r_hat * 9.0 - s_hat * 3.5 + Z_AXIS * 1.9, center, 28)
+    add_cut(wall, cuts)
+    finish([wall, ceiling], cuts)
+
+    floor_plane(mats["floor"], 60.0, (0.0, 0.0, 0.0))
+    ring_mat = material("Petrol-Licht", (0.0, 0.0, 0.0), rough=1.0, emission=normalized(PETROL), strength=6.0)
+    flat_ring("Petrol-Ring", B_R - 0.35, B_R - 0.15, 0.01, 192, ring_mat)
+
+    set_world((0.008, 0.012, 0.015), 1.0)
+    add_light("Sonne", "SUN", (0.0, 0.0, 40.0), (math.radians(6), math.radians(-4), 0.0), 5.0,
+              (1.0, 0.95, 0.88), angle=math.radians(1.0))
+    add_light("Himmel", "AREA", (0.0, 0.0, B_H + 0.3), (0.0, 0.0, 0.0), 1500, (0.85, 0.92, 1.0),
+              shape="DISK", size=2 * B_OCULUS)
+    return {name: add_camera(name, *spec) for name, spec in cams.items()}
+
+
+# ------------------------------------------------------------------ Rendern
+def setup_render(quality):
+    q = QUALITY[quality]
+    sc = bpy.context.scene
+    sc.render.engine = "CYCLES"
+    cy = sc.cycles
+    cy.device = "CPU"
+    cy.samples = q["samples"]
+    cy.use_adaptive_sampling = True
+    cy.use_denoising = True
+    try:
+        cy.denoiser = "OPENIMAGEDENOISE"
+    except TypeError:
+        pass
+    cy.max_bounces = 8
+    cy.diffuse_bounces = 4
+    cy.glossy_bounces = 4
+    cy.transmission_bounces = 2
+    cy.volume_bounces = 0
+    cy.caustics_reflective = False
+    cy.caustics_refractive = False
+    cy.blur_glossy = 1.0
+    sc.render.resolution_x, sc.render.resolution_y = q["res"]
+    sc.render.resolution_percentage = 100
+    sc.render.use_persistent_data = True
+    sc.render.image_settings.file_format = "PNG"
+    sc.render.image_settings.color_mode = "RGB"
+    sc.view_settings.view_transform = "AgX"
+    sc.view_settings.exposure = 0.0
+
+
+def parse_args():
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    p = argparse.ArgumentParser()
+    p.add_argument("--variant", choices=["A", "B", "all"], default="all")
+    p.add_argument("--quality", choices=sorted(QUALITY), default="preview")
+    p.add_argument("--views", default="all")
+    p.add_argument("--no-render", action="store_true")
+    return p.parse_args(argv)
+
+
+def main():
+    args = parse_args()
+    builders = {"A": ("schlucht", build_schlucht), "B": ("rotunde", build_rotunde)}
+    variants = ["A", "B"] if args.variant == "all" else [args.variant]
+    wanted = None if args.views == "all" else set(args.views.split(","))
+    out_dir = os.path.join(RENDER_DIR, "rohbau-v1" if args.quality == "final" else "rohbau-v1-vorschau")
+    os.makedirs(out_dir, exist_ok=True)
+    os.makedirs(BLEND_DIR, exist_ok=True)
+    t_all = time.time()
+    for v in variants:
+        label, build = builders[v]
+        t0 = time.time()
+        cams = build()
+        setup_render(args.quality)
+        blend = os.path.join(BLEND_DIR, f"rohbau-v1-{v}-{label}.blend")
+        bpy.ops.wm.save_as_mainfile(filepath=blend, compress=True)
+        print(f"[{v}] Szene gebaut und gespeichert in {time.time() - t0:.1f} s: {blend}", flush=True)
+        if args.no_render:
+            continue
+        sc = bpy.context.scene
+        for name, cam in cams.items():
+            if wanted and name not in wanted:
+                continue
+            t = time.time()
+            sc.camera = cam
+            sc.render.filepath = os.path.join(out_dir, name + ".png")
+            bpy.ops.render.render(write_still=True)
+            print(f"RENDER {name}: {time.time() - t:.0f} s -> {sc.render.filepath}", flush=True)
+    print(f"FERTIG nach {time.time() - t_all:.0f} s", flush=True)
+
+
+main()

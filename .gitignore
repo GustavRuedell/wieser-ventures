@@ -1,0 +1,9 @@
+# Blender-Sicherungskopien
+*.blend1
+*.blend@
+
+# .blend-Dateien entstehen jederzeit neu aus 3d/scripts/rohbau.py
+3d/blend/
+
+# Vorschau-Renders sind nur Zwischenschritte
+3d/renders/*-vorschau/
