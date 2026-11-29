@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wieser Ventures</title>
+  <meta name="description" content="Wieser Ventures is the home for my projects. Some are still seeds, some are growing, and every one of them started with trying.">
+  <meta name="theme-color" content="#5fa894">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="favicon.ico" sizes="any">
+  <link rel="apple-touch-icon" href="favicon-180.png">
+  <link rel="preload" href="fonts/jost-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="css/style.css">
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three/three.module.min.js", "three/addons/": "./vendor/three/addons/" } }
+  </script>
+  <script type="module" src="js/main.js"></script>
+</head>
+<body>
+  <canvas id="scene" aria-hidden="true"></canvas>
+  <div class="veil" aria-hidden="true"></div>
+  <div class="loader" data-loader aria-hidden="true"><span>Wieser Ventures</span></div>
+
+  <header class="brand">
+    <a href="#top" aria-label="Wieser Ventures, back to the start">
+      <img class="brand-light" src="logo/logo-weiss.svg" alt="Wieser Ventures" width="190" height="31">
+      <img class="brand-dark" src="logo/logo-petrol.svg" alt="" width="190" height="31">
+    </a>
+  </header>
+
+  <main id="top" class="journey">
+    <section class="station station--hero" data-in="-1" data-out="0.07" aria-label="Start">
+      <h1>Things start small.<br>Some of them grow.</h1>
+      <p>Wieser Ventures is the home for my projects. Some are still seeds, some are growing, and every one of them started with trying.</p>
+    </section>
+
+    <p class="scroll-hint" data-in="-1" data-out="0.03" aria-hidden="true">Scroll</p>
+
+    <section class="station station--end" data-in="0.955" data-out="9" aria-label="Contact">
+      <h2>Let's start something</h2>
+      <p>Got something that needs starting? Write me. I like first days.</p>
+      <p class="contact">
+        <a class="mail" href="mailto:gregor@wieser.ventures">gregor@wieser.ventures</a>
+        <button class="copy" type="button" data-copy="gregor@wieser.ventures">Copy</button>
+      </p>
+      <p class="contact-more"><a href="https://www.linkedin.com/in/gregor-wieser-91a56321a/" rel="noopener">LinkedIn</a></p>
+    </section>
+  </main>
+
+  <noscript>
+    <div class="fallback">
+      <h1>Things start small. Some of them grow.</h1>
+      <p>Wieser Ventures is the home for my projects. Write me: gregor@wieser.ventures</p>
+    </div>
+  </noscript>
+</body>
+</html>

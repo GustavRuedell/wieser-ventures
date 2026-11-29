@@ -1,0 +1,242 @@
+/* wieser.ventures */
+
+@font-face {
+  font-family: "Jost";
+  src: url("../fonts/jost-latin-wght-normal.woff2") format("woff2-variations"),
+       url("../fonts/jost-latin-wght-normal.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --patina: #5fa894;
+  --petrol: #156082;
+  --ink: #0d3530;          /* Schrift auf Patina: dunkles Gruen, gut lesbar */
+  --light: #fffaf0;        /* Himmelslicht am Ende */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --gutter: clamp(20px, 5vw, 72px);
+}
+
+* { box-sizing: border-box; }
+
+html {
+  background: var(--patina);
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: "Jost", system-ui, sans-serif;
+  font-weight: 400;
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+#scene {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* Am Ende wird alles zu Licht */
+.veil {
+  position: fixed;
+  inset: 0;
+  background: var(--light);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.loader {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--patina);
+  color: #fff;
+  font-size: 13px;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  transition: opacity 600ms ease, visibility 600ms;
+  z-index: 10;
+}
+
+.loader.is-done {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.brand {
+  position: fixed;
+  top: clamp(18px, 3vw, 32px);
+  left: var(--gutter);
+  z-index: 5;
+}
+
+.brand a {
+  position: relative;
+  display: block;
+  width: clamp(150px, 14vw, 190px);
+}
+
+.brand img {
+  display: block;
+  width: 100%;
+  height: auto;
+  transition: opacity 400ms ease;
+}
+
+.brand .brand-dark {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+}
+
+.is-bright .brand .brand-light { opacity: 0; }
+.is-bright .brand .brand-dark { opacity: 1; }
+
+/* Die Strecke, die gescrollt wird; Texte liegen fest darueber */
+.journey {
+  position: relative;
+  height: 1300vh;
+}
+
+.station,
+.scroll-hint {
+  position: fixed;
+  left: 0;
+  right: 0;
+  margin: 0 auto;
+  opacity: 0;
+  pointer-events: none;
+  will-change: opacity, transform;
+}
+
+.station.is-on {
+  pointer-events: auto;
+}
+
+.station--hero {
+  top: clamp(80px, 11vh, 130px);
+  max-width: 900px;
+  padding: 0 var(--gutter);
+  text-align: center;
+}
+
+h1 {
+  margin: 0 0 16px;
+  font-size: clamp(36px, 4.6vw, 72px);
+  font-weight: 400;
+  line-height: 1.02;
+  letter-spacing: -0.02em;
+}
+
+.station p {
+  margin: 0 auto;
+  max-width: 34em;
+  font-size: clamp(16px, 1.35vw, 19px);
+  line-height: 1.55;
+}
+
+.scroll-hint {
+  bottom: 28px;
+  width: max-content;
+  font-size: 11px;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  color: #fff;
+}
+
+.scroll-hint::after {
+  content: "";
+  display: block;
+  width: 1px;
+  height: 36px;
+  margin: 10px auto 0;
+  background: currentColor;
+  transform-origin: top;
+  animation: hint 2.2s var(--ease-out) infinite;
+}
+
+@keyframes hint {
+  0% { transform: scaleY(0); opacity: 1; }
+  70% { transform: scaleY(1); opacity: 1; }
+  100% { transform: scaleY(1); opacity: 0; }
+}
+
+.station--end {
+  top: 50%;
+  max-width: 760px;
+  padding: 0 var(--gutter);
+  text-align: center;
+  color: var(--petrol);
+  translate: 0 -50%;
+}
+
+.station--end h2 {
+  margin: 0 0 16px;
+  font-size: clamp(36px, 5.4vw, 72px);
+  font-weight: 400;
+  line-height: 1.04;
+  letter-spacing: -0.02em;
+}
+
+.contact {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: center;
+  margin-top: 28px !important;
+}
+
+.mail {
+  font-size: clamp(20px, 2vw, 26px);
+  color: var(--petrol);
+  text-decoration: none;
+  border-bottom: 1px solid currentColor;
+}
+
+.copy {
+  font: inherit;
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--petrol);
+  background: transparent;
+  border: 1px solid rgba(21, 96, 130, 0.35);
+  border-radius: 999px;
+  padding: 8px 16px;
+  cursor: pointer;
+  transition: background-color 160ms ease, transform 160ms var(--ease-out);
+}
+
+.copy:active { transform: scale(0.97); }
+
+@media (hover: hover) and (pointer: fine) {
+  .copy:hover { background: rgba(21, 96, 130, 0.08); }
+}
+
+.contact-more {
+  margin-top: 14px !important;
+}
+
+.contact-more a {
+  color: var(--petrol);
+  font-size: 15px;
+  letter-spacing: 0.04em;
+}
+
+.fallback {
+  position: relative;
+  padding: 20vh var(--gutter);
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scroll-hint::after { animation: none; }
+}

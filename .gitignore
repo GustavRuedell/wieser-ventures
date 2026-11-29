@@ -7,3 +7,6 @@
 
 # Vorschau-Renders sind nur Zwischenschritte
 3d/renders/*-vorschau/
+
+# Lokale Claude-Einstellungen
+.claude/settings.local.json

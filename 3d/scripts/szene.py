@@ -677,4 +677,5 @@ def main():
     print(f"FERTIG nach {time.time() - t_all:.0f} s", flush=True)
 
 
-main()
+if __name__ == "__main__":
+    main()
