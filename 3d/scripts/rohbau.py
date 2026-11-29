@@ -18,6 +18,8 @@ Rohbau v2 (nur A): begehbarer Steg auf 7 m Hoehe und ein senkrechtes Galerieband
 Optionen nach "--":
   --variant A|B|all         welche Variante (Standard: all)
   --interior none|nischen|bilder|vitrinen|all   nur fuer A: Rohbau v2 statt v1 (Standard: none = v1)
+  --ending none|wiese       nur mit --interior: Rohbau v3, die Schlucht oeffnet sich auf die Wiese
+                            (Gregors Abendfoto) und die letzte Nische "Right now" leuchtet in Patina
   --quality preview|final   Vorschau 800x450 / 32 Samples, final 1600x900 / 192 Samples
   --views A1,B2             nur diese Ansichten rendern (Standard: alle)
   --no-render               nur Szene bauen und .blend speichern
@@ -86,6 +88,15 @@ WALK_Y0 = 0.5      # Steg beginnt knapp hinter der Front
 BAND_Y0 = 2.0      # Galerieband beginnt hinter einer 2 m starken Kante, damit die Logo-Form vorn intakt bleibt
 BAND_H = 3.6       # Hoehe der senkrechten Galeriewand ueber dem Steg
 INTERIORS = {"nischen": "N", "bilder": "G", "vitrinen": "V"}  # Art, wie die Projekte erscheinen
+GN_W, GN_H, GN_D, GN_Z = 2.0, 2.2, 1.0, 0.7  # Galerie-Nische: Breite, Hoehe, Tiefe, Unterkante ueber dem Steg
+
+# ------------------------------------------------------------------ Rohbau v3 (Variante A): Ende "Die Wiese"
+MEADOW_IMG = os.path.join(ROOT, "assets", "szene", "wiese-abend.jpg")  # Gregors Foto, auf 16:9 zugeschnitten
+MEADOW_HORIZON = 0.086        # Hoehe des Horizonts im Foto (Anteil von unten)
+MEADOW_SUN = (0.176, 0.221)   # Sonne im Foto (Anteil von links, Anteil von oben)
+PANO_DIST = 350.0             # Abstand des Panoramas hinter dem Ende der Schlucht
+PANO_W = 600.0                # Breite des Panoramas
+RIGHT_NOW = (90.0, "R")       # letzte Nische "Right now", in Patina-Licht
 
 QUALITY = {
     "preview": {"res": (800, 450), "samples": 32},
@@ -484,7 +495,75 @@ def glass_material():
     return m
 
 
-def gallery(leaves, mats, cuts, cams, interior):
+def gallery_niche(i, yc, side, xw, mats, cuts, energy, color):
+    """Rechteckige Nische in der senkrechten Galeriewand, mit Bildflaeche und Licht. Gibt die Unterkante zurueck."""
+    X, o = Vector((1.0, 0.0, 0.0)), Vector((0.0, 0.0, 0.0))
+    s = 1.0 if side == "R" else -1.0
+    nz = WALK_Z + GN_Z
+    oriented_box(f"Nische-{i}", o, X, Y_AXIS, Z_AXIS, tuple(sorted((s * (xw - 1.0), s * (xw + GN_D)))),
+                 (yc - GN_W / 2, yc + GN_W / 2), (nz, nz + GN_H), coll=cuts[side])
+    oriented_box(f"Bild-{i}", o, X, Y_AXIS, Z_AXIS, tuple(sorted((s * (xw + GN_D - 0.05), s * (xw + GN_D - 0.02)))),
+                 (yc - GN_W / 2 + 0.25, yc + GN_W / 2 - 0.25), (nz + 0.25, nz + GN_H - 0.3), mat=mats["panel"])
+    add_area(f"Nischenlicht-{i}", (s * (xw + GN_D / 2), yc, nz + GN_H - 0.04), (0.0, 0.0, 0.0),
+             energy, color, GN_D * 0.8, GN_W - 0.4)
+    return nz
+
+
+def image_material(name, path, strength):
+    """Selbstleuchtendes Bild (Panorama), damit es unabhaengig vom Szenenlicht wie das Foto aussieht."""
+    m = bpy.data.materials.new(name)
+    if m.node_tree is None:
+        m.use_nodes = True
+    nt = m.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    em = nt.nodes.new("ShaderNodeEmission")
+    tex = nt.nodes.new("ShaderNodeTexImage")
+    tex.image = bpy.data.images.load(path, check_existing=True)
+    tex.extension = "EXTEND"
+    em.inputs["Strength"].default_value = strength
+    nt.links.new(tex.outputs["Color"], em.inputs["Color"])
+    nt.links.new(em.outputs["Emission"], out.inputs["Surface"])
+    return m
+
+
+def textured_quad(name, x0, x1, y, z0, z1, mat):
+    """Senkrechtes Rechteck bei y, zur Kamera (-Y) gewandt, mit UVs fuer ein aufrechtes Bild."""
+    bm = bmesh.new()
+    uv = bm.loops.layers.uv.verify()
+    verts = [bm.verts.new(c) for c in ((x0, y, z0), (x1, y, z0), (x1, y, z1), (x0, y, z1))]
+    face = bm.faces.new(verts)
+    for loop, co in zip(face.loops, ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))):
+        loop[uv].uv = co
+    return mesh_object(name, bm, mat)
+
+
+def meadow_ending(cams):
+    """Rohbau v3: am Ende oeffnet sich die Schlucht auf die Wiese im Abendlicht (Gregors Foto).
+    Das Foto steht als Panorama weit hinter dem Ende, sein Horizont auf Augenhoehe; davor liegt
+    eine dunkle Wiese auf Steg-Hoehe. Die Abendsonne kommt aus der Richtung der Sonne im Foto."""
+    eye = WALK_Z + 1.7
+    y_pano = A_DEPTH + PANO_DIST
+    h = PANO_W * 9.0 / 16.0
+    z0 = eye - MEADOW_HORIZON * h
+    pano = textured_quad("Wiese-Panorama", -PANO_W / 2, PANO_W / 2, y_pano, z0, z0 + h,
+                         image_material("Abendfoto", MEADOW_IMG, 1.2))
+    pano.visible_shadow = False  # das Foto darf die Abendsonne nicht verdecken
+    bm = bmesh.new()
+    corners = [(-PANO_W / 2, A_DEPTH), (PANO_W / 2, A_DEPTH), (PANO_W / 2, y_pano - 0.5), (-PANO_W / 2, y_pano - 0.5)]
+    bm.faces.new([bm.verts.new((x, y, WALK_Z - 0.01)) for x, y in corners])
+    mesh_object("Wiese-Boden", bm, material("Wiese-Boden", (0.03, 0.035, 0.022), rough=0.9))
+    sx, sy = MEADOW_SUN
+    sun_pos = Vector(((sx - 0.5) * PANO_W, y_pano, z0 + (1.0 - sy) * h))
+    d = (Vector((0.0, A_DEPTH, eye)) - sun_pos).normalized()
+    add_light("Abendsonne", "SUN", sun_pos, d.to_track_quat("-Z", "Y").to_euler(), 3.0, (1.0, 0.62, 0.36),
+              angle=math.radians(2.0))
+    cams["E1-ende"] = ((0.0, 66.0, eye), (0.0, 200.0, eye + 3.0), 24)
+    cams["E2-wiese"] = ((0.0, A_DEPTH + 4.0, eye), (0.0, A_DEPTH + 304.0, eye + 69.0), 24)
+    cams["E3-rueckblick"] = ((30.0, A_DEPTH + 75.0, WALK_Z + 2.0), (0.0, A_DEPTH, 18.0), 28)
+
+
+def gallery(leaves, mats, cuts, cams, interior, right_now=False):
     """Rohbau v2: begehbarer Steg, senkrechtes Galerieband in beiden Waenden, Projekte als
     Nischen (N), Grossbilder auf den Waenden (G) oder Vitrinen auf dem Steg (V)."""
     X, o = Vector((1.0, 0.0, 0.0)), Vector((0.0, 0.0, 0.0))
@@ -519,15 +598,9 @@ def gallery(leaves, mats, cuts, cams, interior):
         s = 1.0 if side == "R" else -1.0
         xw = xb[side]
         if interior == "nischen":
-            nw, nh, nd, nz = 2.0, 2.2, 1.0, WALK_Z + 0.7
-            oriented_box(f"Nische-{i}", o, X, Y_AXIS, Z_AXIS, tuple(sorted((s * (xw - 1.0), s * (xw + nd)))),
-                         (yc - nw / 2, yc + nw / 2), (nz, nz + nh), coll=cuts[side])
-            oriented_box(f"Bild-{i}", o, X, Y_AXIS, Z_AXIS, tuple(sorted((s * (xw + nd - 0.05), s * (xw + nd - 0.02)))),
-                         (yc - nw / 2 + 0.25, yc + nw / 2 - 0.25), (nz + 0.25, nz + nh - 0.3), mat=mats["panel"])
-            add_area(f"Nischenlicht-{i}", (s * (xw + nd / 2), yc, nz + nh - 0.04), (0.0, 0.0, 0.0),
-                     180 if hot else 60, WARM, nd * 0.8, nw - 0.4)
+            nz = gallery_niche(i, yc, side, xw, mats, cuts, 180 if hot else 60, WARM)
             if hot:
-                cams[f"{p}2-nah"] = ((-s * (xw - 1.4), yc - 6.5, eye - 0.05), (s * (xw + 0.6), yc, nz + nh / 2), 30)
+                cams[f"{p}2-nah"] = ((-s * (xw - 1.4), yc - 6.5, eye - 0.05), (s * (xw + 0.6), yc, nz + GN_H / 2), 30)
         elif interior == "bilder":
             # Grosses Lichtbild, das der Kruemmung der Wand oberhalb des Galeriebands folgt
             za, zb, half = WALK_Z + BAND_H + 0.8, WALK_Z + BAND_H + 8.8, 5.0
@@ -560,9 +633,13 @@ def gallery(leaves, mats, cuts, cams, interior):
             add_area(f"Spot-{i}", (vx, yc, WALK_Z + 4.4), (0.0, 0.0, 0.0), 420 if hot else 160, WARM, 1.2, 1.2)
             if hot:
                 cams[f"{p}2-nah"] = ((-s * (xw - 1.6), yc - 6.0, eye + 0.1), (vx, yc, WALK_Z + 1.4), 32)
+    if right_now and interior == "nischen":
+        # "Right now": die letzte Nische leuchtet in Patina - hier waechst noch etwas
+        yc, side = RIGHT_NOW
+        gallery_niche(len(A_NICHES) + 1, yc, side, xb[side], mats, cuts, 90, normalized(PATINA))
 
 
-def build_schlucht(interior="none"):
+def build_schlucht(interior="none", ending="none"):
     clear_scene()
     leaves = read_leaves(A_SCALE)
     xs = [x for p in leaves.values() for x, _ in p]
@@ -583,8 +660,8 @@ def build_schlucht(interior="none"):
         cams = dict(A_CAMERAS)
         wall_niches(leaves, mats, cuts, cams)
     else:
-        cams = {}
-        gallery(leaves, mats, cuts, cams, interior)
+        cams = {"A1-zeichen": A_CAMERAS["A1-zeichen"]} if ending != "none" else {}
+        gallery(leaves, mats, cuts, cams, interior, right_now=ending != "none")
     for side, ob in walls.items():
         add_cut(ob, cuts[side])
     finish(walls.values())
@@ -594,11 +671,14 @@ def build_schlucht(interior="none"):
     floor_plane(mats["floor"], 600.0, (0.0, A_DEPTH, 0.0))
     if interior == "none":
         crease_line(leaves)
+    if ending == "wiese":
+        meadow_ending(cams)
 
     set_world((0.012, 0.02, 0.024), 1.0)
     add_light("Sonne", "SUN", (0.0, 0.0, 80.0), (math.radians(25), math.radians(12), 0.0), 2.5,
               (1.0, 0.95, 0.88), angle=math.radians(6))
-    add_area("Ende", (0.0, A_DEPTH + 6.0, 18.0), (math.radians(-90), 0.0, 0.0), 15000, normalized(PETROL), 26.0, 30.0)
+    if ending == "none":
+        add_area("Ende", (0.0, A_DEPTH + 6.0, 18.0), (math.radians(-90), 0.0, 0.0), 15000, normalized(PETROL), 26.0, 30.0)
     return {name: add_camera(name, *spec) for name, spec in cams.items()}
 
 
@@ -688,6 +768,8 @@ def parse_args():
     p.add_argument("--variant", choices=["A", "B", "all"], default="all")
     p.add_argument("--interior", choices=["none", "all", *INTERIORS], default="none",
                    help="nur Variante A: Steg + Galerieband mit Nischen, Grossbildern oder Vitrinen (Rohbau v2)")
+    p.add_argument("--ending", choices=["none", "wiese"], default="none",
+                   help="nur Variante A mit Galerie: Ende der Schlucht (Rohbau v3)")
     p.add_argument("--quality", choices=sorted(QUALITY), default="preview")
     p.add_argument("--views", default="all")
     p.add_argument("--no-render", action="store_true")
@@ -701,6 +783,8 @@ def main():
         for it in (list(INTERIORS) if args.interior == "all" else [args.interior]):
             if it == "none":
                 jobs.append(("A", "schlucht", build_schlucht, "rohbau-v1"))
+            elif args.ending != "none":
+                jobs.append(("A", f"schlucht-{it}-{args.ending}", lambda it=it: build_schlucht(it, args.ending), "rohbau-v3"))
             else:
                 jobs.append(("A", f"schlucht-{it}", lambda it=it: build_schlucht(it), "rohbau-v2"))
     if args.variant in ("B", "all"):
@@ -720,9 +804,14 @@ def main():
         if args.no_render:
             continue
         sc = bpy.context.scene
+        # Das Licht waechst mit der Fahrt: Start und Eingang (A, S) bleiben dunkel, Wiese und
+        # Abendsonne erscheinen erst im Galeriegang. Auf der Website blendet das Scrollen sie ein.
+        evening = [ob for ob in bpy.data.objects if ob.name.startswith(("Wiese-", "Abendsonne"))]
         for name, cam in cams.items():
             if wanted and name not in wanted:
                 continue
+            for ob in evening:
+                ob.hide_render = name.startswith(("A", "S"))
             t = time.time()
             sc.camera = cam
             sc.render.filepath = os.path.join(out_dir, name + ".png")
