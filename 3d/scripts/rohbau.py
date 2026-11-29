@@ -98,6 +98,13 @@ PANO_DIST = 350.0             # Abstand des Panoramas hinter dem Ende der Schluc
 PANO_W = 600.0                # Breite des Panoramas
 RIGHT_NOW = (90.0, "R")       # letzte Nische "Right now", in Patina-Licht
 
+# ------------------------------------------------------------------ Fassung "Logo": weisse Blaetter auf Petrol, Blattadern
+LOGO_WHITE = (0.82, 0.83, 0.82)
+VEIN_DEPTH = 0.14                 # Tiefe der eingravierten Blattadern
+VEIN_MID_W = (0.55, 0.15)         # Mittelrippe: Breite am Ansatz, an der Spitze
+VEIN_SIDE_W = (0.24, 0.06)        # Seitenadern: Breite am Ansatz, am Ende
+VEIN_T = [0.14, 0.26, 0.38, 0.50, 0.62, 0.74]  # Ansatz der Seitenadern entlang der Mittelrippe (0 = Blattgrund)
+
 QUALITY = {
     "preview": {"res": (800, 450), "samples": 32},
     "mid": {"res": (1280, 720), "samples": 64},
@@ -286,7 +293,7 @@ def oriented_box(name, origin, ax_u, ax_v, ax_w, u, v, w, mat=None, coll=None):
     return mesh_object(name, bm, mat, coll)
 
 
-def leaf_prism(name, poly, mat, y0, y1, ring_step):
+def leaf_prism(name, poly, mat, y0, y1, ring_step, coll=None):
     """Blattform entlang Y hochziehen (mit Ringen fuer saubere Schattierung)."""
     bm = bmesh.new()
     steps = max(1, round((y1 - y0) / ring_step))
@@ -299,7 +306,7 @@ def leaf_prism(name, poly, mat, y0, y1, ring_step):
             j = (i + 1) % n
             bm.faces.new((a[i], a[j], b[j], b[i]))
     make_outward(bm)
-    return mesh_object(name, bm, mat)
+    return mesh_object(name, bm, mat, coll)
 
 
 def ring_solid(name, r_in, r_out, z0, z1, segs, mat):
@@ -447,12 +454,91 @@ def floor_plane(mat, size, center):
     return mesh_object("Boden", bm, mat)
 
 
-def base_materials():
+def base_materials(look="clay"):
+    if look == "logo":
+        return {
+            "clay": material("Blatt-Weiss", LOGO_WHITE, rough=0.45),
+            "floor": material("Boden-Petrol", tuple(c * 0.22 for c in PETROL), rough=0.25),
+            "walk": material("Steg", (0.02, 0.03, 0.036), rough=0.3),
+            "panel": material("Bildflaeche", (0.75, 0.75, 0.74), rough=0.8),
+        }
     return {
         "clay": material("Ton", (0.38, 0.36, 0.33), rough=0.55),
         "floor": material("Boden", (0.03, 0.03, 0.03), rough=0.3),
+        "walk": material("Steg", (0.03, 0.03, 0.03), rough=0.3),
         "panel": material("Bildflaeche", (0.75, 0.73, 0.70), rough=0.8),
     }
+
+
+# ------------------------------------------------------------------ Blattadern
+def ray_hit(poly, o, d):
+    """Abstand von Punkt o in Richtung d bis zum Rand des Polygons (2D in x/z)."""
+    best = None
+    for (ax, az), (bx, bz) in zip(poly, poly[1:] + poly[:1]):
+        ex, ez = bx - ax, bz - az
+        den = d[0] * ez - d[1] * ex
+        if abs(den) < 1e-12:
+            continue
+        wx, wz = ax - o[0], az - o[1]
+        t = (wx * ez - wz * ex) / den
+        u = (wx * d[1] - wz * d[0]) / den
+        if t > 1e-6 and 0.0 <= u <= 1.0 and (best is None or t < best):
+            best = t
+    return best or 0.0
+
+
+def strip_outline(points, w0, w1):
+    """Umriss eines Streifens entlang einer Linie, der sich von Breite w0 auf w1 verjuengt."""
+    n = len(points)
+    left, right = [], []
+    for i, (x, z) in enumerate(points):
+        ax, az = points[max(i - 1, 0)]
+        bx, bz = points[min(i + 1, n - 1)]
+        tx, tz = bx - ax, bz - az
+        ln = math.hypot(tx, tz) or 1.0
+        nx, nz = -tz / ln, tx / ln
+        hw = (w0 + (w1 - w0) * i / (n - 1)) / 2
+        left.append((x + nx * hw, z + nz * hw))
+        right.append((x - nx * hw, z - nz * hw))
+    return left + right[::-1]
+
+
+def leaf_veins(poly):
+    """Blattadern im Umriss eines Blatts: leicht gebogene Mittelrippe vom Blattgrund zur Spitze,
+    wechselstaendig links und rechts Seitenadern, die zur Spitze hin schwingen."""
+    tip = max(poly, key=lambda p: math.hypot(*p))
+    ax, az = tip[0] / math.hypot(*tip), tip[1] / math.hypot(*tip)
+    nx, nz = -az, ax
+
+    def at(t, off=0.0):
+        return (tip[0] * t + nx * off, tip[1] * t + nz * off)
+
+    def bow(t):
+        return 0.8 * math.sin(math.pi * t)
+
+    mid_t = [0.03 + 0.90 * k / 40 for k in range(41)]
+    veins = [strip_outline([at(t, bow(t)) for t in mid_t], *VEIN_MID_W)]
+    for tk in VEIN_T:
+        for s in (1.0, -1.0):
+            t0 = tk + (0.05 if s < 0 else 0.0)
+            te = min(t0 + 0.16, 0.95)
+            lat = 0.78 * ray_hit(poly, at(te), (s * nx, s * nz))
+            S, C, E = at(t0, bow(t0)), at(t0 + 0.25 * (te - t0), s * 0.7 * lat), at(te, s * lat)
+            pts = []
+            for k in range(25):
+                u = k / 24
+                pts.append(((1 - u) ** 2 * S[0] + 2 * u * (1 - u) * C[0] + u * u * E[0],
+                            (1 - u) ** 2 * S[1] + 2 * u * (1 - u) * C[1] + u * u * E[1]))
+            veins.append(strip_outline(pts, *VEIN_SIDE_W))
+    return veins
+
+
+def add_veins(leaves, cuts):
+    """Blattadern als flache Gravur in Vorder- und Rueckseite beider Blaetter."""
+    for side, poly in leaves.items():
+        for k, outline in enumerate(leaf_veins(poly)):
+            for tag, y0, y1 in (("vorn", -1.0, VEIN_DEPTH), ("hinten", A_DEPTH - VEIN_DEPTH, A_DEPTH + 1.0)):
+                leaf_prism(f"Ader-{side}-{tag}-{k}", outline, None, y0, y1, y1 - y0, coll=cuts[side])
 
 
 # ------------------------------------------------------------------ Variante A
@@ -538,7 +624,7 @@ def textured_quad(name, x0, x1, y, z0, z1, mat):
     return mesh_object(name, bm, mat)
 
 
-def meadow_ending(cams):
+def meadow_ending(cams, ground=(0.03, 0.035, 0.022)):
     """Rohbau v3: am Ende oeffnet sich die Schlucht auf die Wiese im Abendlicht (Gregors Foto).
     Das Foto steht als Panorama weit hinter dem Ende, sein Horizont auf Augenhoehe; davor liegt
     eine dunkle Wiese auf Steg-Hoehe. Die Abendsonne kommt aus der Richtung der Sonne im Foto."""
@@ -552,7 +638,10 @@ def meadow_ending(cams):
     bm = bmesh.new()
     corners = [(-PANO_W / 2, A_DEPTH), (PANO_W / 2, A_DEPTH), (PANO_W / 2, y_pano - 0.5), (-PANO_W / 2, y_pano - 0.5)]
     bm.faces.new([bm.verts.new((x, y, WALK_Z - 0.01)) for x, y in corners])
-    mesh_object("Wiese-Boden", bm, material("Wiese-Boden", (0.03, 0.035, 0.022), rough=0.9))
+    meadow = material("Wiese-Boden", ground, rough=1.0)
+    # Gras spiegelt nicht: ohne Glanz wird die Wiese bei flachem Blick nicht grau vom Himmel
+    next(n for n in meadow.node_tree.nodes if n.type == "BSDF_PRINCIPLED").inputs["Specular IOR Level"].default_value = 0.0
+    mesh_object("Wiese-Boden", bm, meadow)
     sx, sy = MEADOW_SUN
     sun_pos = Vector(((sx - 0.5) * PANO_W, y_pano, z0 + (1.0 - sy) * h))
     d = (Vector((0.0, A_DEPTH, eye)) - sun_pos).normalized()
@@ -581,7 +670,7 @@ def gallery(leaves, mats, cuts, cams, interior, right_now=False):
         oriented_box(f"Lichtband-{side}", o, X, Y_AXIS, Z_AXIS, tuple(sorted((s * (xb[side] - 0.12), s * (xb[side] - 0.02)))),
                      (BAND_Y0, A_DEPTH), (WALK_Z, WALK_Z + 0.05), mat=patina)
     width = max(xb.values()) + 0.6
-    oriented_box("Steg", o, X, Y_AXIS, Z_AXIS, (-width, width), (WALK_Y0, A_DEPTH), (WALK_Z - 0.5, WALK_Z), mat=mats["floor"])
+    oriented_box("Steg", o, X, Y_AXIS, Z_AXIS, (-width, width), (WALK_Y0, A_DEPTH), (WALK_Z - 0.5, WALK_Z), mat=mats["walk"])
 
     eye = WALK_Z + 1.7
     p = INTERIORS[interior]
@@ -639,7 +728,7 @@ def gallery(leaves, mats, cuts, cams, interior, right_now=False):
         gallery_niche(len(A_NICHES) + 1, yc, side, xb[side], mats, cuts, 90, normalized(PATINA))
 
 
-def build_schlucht(interior="none", ending="none"):
+def build_schlucht(interior="none", ending="none", look="clay"):
     clear_scene()
     leaves = read_leaves(A_SCALE)
     xs = [x for p in leaves.values() for x, _ in p]
@@ -647,7 +736,7 @@ def build_schlucht(interior="none", ending="none"):
     print(f"[A] Zeichen {max(xs) - min(xs):.1f} m breit, {max(zs):.1f} m hoch, Schlucht {A_DEPTH:.0f} m lang")
     for z in (2, 5, 8, 11.5, 15, 20, 30):
         print(f"    Spalt auf {z:5.1f} m Hoehe: {gap(leaves, z):6.2f} m")
-    mats = base_materials()
+    mats = base_materials(look)
 
     walls = {}
     for side, poly in leaves.items():
@@ -662,6 +751,9 @@ def build_schlucht(interior="none", ending="none"):
     else:
         cams = {"A1-zeichen": A_CAMERAS["A1-zeichen"]} if ending != "none" else {}
         gallery(leaves, mats, cuts, cams, interior, right_now=ending != "none")
+    if look == "logo":
+        add_veins(leaves, cuts)
+        cams["A2-anflug"] = A_CAMERAS["A2-anflug"]
     for side, ob in walls.items():
         add_cut(ob, cuts[side])
     finish(walls.values())
@@ -672,11 +764,17 @@ def build_schlucht(interior="none", ending="none"):
     if interior == "none":
         crease_line(leaves)
     if ending == "wiese":
-        meadow_ending(cams)
+        meadow_ending(cams, ground=(0.004, 0.008, 0.006) if look == "logo" else (0.03, 0.035, 0.022))
 
-    set_world((0.012, 0.02, 0.024), 1.0)
-    add_light("Sonne", "SUN", (0.0, 0.0, 80.0), (math.radians(25), math.radians(12), 0.0), 2.5,
-              (1.0, 0.95, 0.88), angle=math.radians(6))
+    if look == "logo":
+        # Wie im Logo: weisse Blaetter vor Petrol. Streiflicht von oben laesst die Blattadern erscheinen.
+        set_world(PETROL, 1.0)
+        add_light("Sonne", "SUN", (0.0, 0.0, 80.0), (math.radians(25), math.radians(12), 0.0), 5.5,
+                  (0.97, 0.98, 1.0), angle=math.radians(4))
+    else:
+        set_world((0.012, 0.02, 0.024), 1.0)
+        add_light("Sonne", "SUN", (0.0, 0.0, 80.0), (math.radians(25), math.radians(12), 0.0), 2.5,
+                  (1.0, 0.95, 0.88), angle=math.radians(6))
     if ending == "none":
         add_area("Ende", (0.0, A_DEPTH + 6.0, 18.0), (math.radians(-90), 0.0, 0.0), 15000, normalized(PETROL), 26.0, 30.0)
     return {name: add_camera(name, *spec) for name, spec in cams.items()}
@@ -770,6 +868,8 @@ def parse_args():
                    help="nur Variante A: Steg + Galerieband mit Nischen, Grossbildern oder Vitrinen (Rohbau v2)")
     p.add_argument("--ending", choices=["none", "wiese"], default="none",
                    help="nur Variante A mit Galerie: Ende der Schlucht (Rohbau v3)")
+    p.add_argument("--look", choices=["clay", "logo"], default="clay",
+                   help="clay = graues Modell; logo = weisse Blaetter auf Petrol mit Blattadern (look-v1)")
     p.add_argument("--quality", choices=sorted(QUALITY), default="preview")
     p.add_argument("--views", default="all")
     p.add_argument("--no-render", action="store_true")
@@ -784,7 +884,9 @@ def main():
             if it == "none":
                 jobs.append(("A", "schlucht", build_schlucht, "rohbau-v1"))
             elif args.ending != "none":
-                jobs.append(("A", f"schlucht-{it}-{args.ending}", lambda it=it: build_schlucht(it, args.ending), "rohbau-v3"))
+                version = "look-v1" if args.look == "logo" else "rohbau-v3"
+                label = f"schlucht-{it}-{args.ending}" + ("-logo" if args.look == "logo" else "")
+                jobs.append(("A", label, lambda it=it: build_schlucht(it, args.ending, args.look), version))
             else:
                 jobs.append(("A", f"schlucht-{it}", lambda it=it: build_schlucht(it), "rohbau-v2"))
     if args.variant in ("B", "all"):
