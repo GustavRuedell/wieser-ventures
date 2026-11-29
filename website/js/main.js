@@ -27,13 +27,20 @@ const smoothstep = (a, b, x) => {
 const v3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
 const lerp = THREE.MathUtils.lerp;
 
+// ---------------------------------------------------------------- Tempo
+// Alle Stationen sind in Erzaehlzeit t (0..1) angegeben. Der Anflug vom Zeichen bis in den Gang (t bis 0.38)
+// braucht nur den ersten Teil des Scrollwegs (gut zwei Bildschirmhoehen), danach geht es im bisherigen Tempo weiter.
+const PACE = { story: 0.38, scroll: 0.22 };
+const storyTime = (s) =>
+  s <= PACE.scroll
+    ? (s / PACE.scroll) * PACE.story
+    : PACE.story + ((s - PACE.scroll) / (1 - PACE.scroll)) * (1 - PACE.story);
+
 // ---------------------------------------------------------------- Lichtdramaturgie
 // Das Himmelslicht taucht auf, sobald man ins V fliegt, bleibt im Gang eine ruhige, klare Oeffnung
 // und schwillt erst am Ende an. Werte je Paar: [im Gang, Zuwachs am Ende].
 const LOOK = {
-  // Der Gang zeigt sich erst, wenn die Kamera durch die Vorderkante fliegt (Abstand der Kamera vor der Kante in
-  // Metern: von..bis). Dann liegen Stegkante, Schacht und Beginn des Galeriebands schon ausserhalb des Bildes.
-  reveal: [-0.3, 1.2],
+  reveal: [0.07, 0.12], // Startbild: nur das Zeichen; nach dem Titel kommt der Gang zum Vorschein, dann das Licht
   appear: [0.12, 0.31], // Licht am Ende wird sichtbar (Fortschritt von..bis)
   swell: [0.82, 0.96], // Licht schwillt an
   aura: [8, 16], // Helligkeit der Oeffnung
@@ -318,9 +325,9 @@ async function start() {
 
     const appear = smoothstep(LOOK.appear[0], LOOK.appear[1], t);
     const swell = smoothstep(LOOK.swell[0], LOOK.swell[1], t);
-    const inside = smoothstep(0.3, 0.38, t); // Belichtung passt sich an, sobald man im Gang ist (wie das Auge)
+    const inside = smoothstep(0.22, 0.36, t);
     if (gapMesh) {
-      gapMesh.material.opacity = smoothstep(LOOK.reveal[0], LOOK.reveal[1], camera.position.z);
+      gapMesh.material.opacity = 1 - smoothstep(LOOK.reveal[0], LOOK.reveal[1], t);
       gapMesh.visible = gapMesh.material.opacity > 0.001;
     }
     auraMat.color.copy(heaven).multiplyScalar(LOOK.aura[0] * appear + LOOK.aura[1] * swell);
@@ -379,9 +386,10 @@ async function start() {
   // Blaettern (Umriss aus dem Logo, siehe export_web.front_gap) und zeigt, was ohne Gang dahinter laege: Der
   // Blickstrahl wird bis zum Boden verlaengert; trifft er ihn, wird genau wie der echte Boden schattiert (gleiches
   // Grundlicht, gleiche Spiegelung), sonst steht dort die Himmelsfarbe. So laeuft der Horizont nahtlos durch.
-  // Beim Anflug blendet die Maske aus: aus dem flachen Zeichen wird ein Raum.
-  gapMesh = (() => {
-    const { depth, rows } = data.frontGap;
+  // Beim Anflug blendet die Maske oberhalb des Stegs aus: aus dem flachen Zeichen wird ein Raum. Unterhalb des
+  // Stegs bleibt sie als Platte stehen und verdeckt den Hohlraum darunter: der Steg liegt wie eine Bruecke im V.
+  const makeGapMesh = (rows) => {
+    const { depth } = data.frontGap;
     const pos = [];
     const idx = [];
     rows.forEach(([y, xl, xr], i) => {
@@ -437,7 +445,11 @@ async function start() {
     mesh.renderOrder = 1; // nach dem Gang zeichnen, damit die Maske ihn beim Ausblenden ueberdeckt
     scene.add(mesh);
     return mesh;
-  })();
+  };
+  const stegUnten = data.walkHeight - 0.5; // Unterkante des Stegs
+  const split = data.frontGap.rows.findIndex(([y]) => y >= stegUnten);
+  makeGapMesh(data.frontGap.rows.slice(0, split + 1)); // Platte unter dem Steg, bleibt immer
+  gapMesh = makeGapMesh(data.frontGap.rows.slice(split));
 
   // -------------------------------------------------------------- Scrollen und Zeichnen (nur bei Bewegung)
   let target = 0;
@@ -457,7 +469,7 @@ async function start() {
     const k = reduceMotion.matches ? 1 : 1 - Math.exp(-dt * 5);
     shown += (target - shown) * k;
     if (Math.abs(target - shown) < 0.00005) shown = target;
-    update(shown);
+    update(storyTime(shown));
     composer.render();
     if (shown !== target) raf = requestAnimationFrame(frame);
   }
@@ -476,7 +488,7 @@ async function start() {
     composer.setSize(w, h);
     camera.aspect = w / h;
     buildPath();
-    update(shown);
+    update(storyTime(shown));
     composer.render();
   }
 
@@ -499,7 +511,7 @@ async function start() {
       update,
       render: () => composer.render(),
       restore: () => {
-        update(shown);
+        update(storyTime(shown));
         composer.render();
       },
       renderer,
