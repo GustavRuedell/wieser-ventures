@@ -120,8 +120,9 @@ body {
   pointer-events: auto;
 }
 
+/* Groessen haengen auch an der Bildhoehe: auf flachen Laptop-Bildschirmen bleibt unten Platz fuers Zeichen */
 .station--hero {
-  top: clamp(80px, 11vh, 130px);
+  top: clamp(64px, 11vh, 130px);
   max-width: 900px;
   padding: 0 var(--gutter);
   text-align: center;
@@ -129,7 +130,7 @@ body {
 
 h1 {
   margin: 0 0 16px;
-  font-size: clamp(36px, 4.6vw, 72px);
+  font-size: clamp(34px, min(4.6vw, 8.2vh), 72px);
   font-weight: 400;
   line-height: 1.02;
   letter-spacing: -0.02em;
@@ -138,8 +139,14 @@ h1 {
 .station p {
   margin: 0 auto;
   max-width: 34em;
-  font-size: clamp(16px, 1.35vw, 19px);
+  font-size: clamp(16px, min(1.35vw, 2.3vh), 19px);
   line-height: 1.55;
+}
+
+/* Sehr flache Fenster: nur die Ueberschrift, sonst laegen Absatz und Hinweis auf dem Zeichen */
+@media (max-height: 460px) {
+  .station--hero p,
+  .scroll-hint { display: none; }
 }
 
 .scroll-hint {

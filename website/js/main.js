@@ -5,9 +5,9 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { HeavenRaysPass } from './heaven-rays.js';
 
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const canvas = document.getElementById('scene');
@@ -25,53 +25,26 @@ const smoothstep = (a, b, x) => {
   return t * t * (3 - 2 * t);
 };
 const v3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
+const lerp = THREE.MathUtils.lerp;
 
-// ---------------------------------------------------------------- Lichtstrahlen (Strahlenkranz)
-// Helle Bildteile werden Richtung Lichtzentrum abgetastet und mit Abklingen aufsummiert;
-// ein Muster rund um die Mitte macht daraus einzelne Strahlen statt eines gleichmaessigen Scheins.
-const GodRaysShader = {
-  uniforms: {
-    tDiffuse: { value: null },
-    lightPos: { value: new THREE.Vector2(0.5, 0.5) },
-    strength: { value: 0 },
-    aspect: { value: 1 },
-  },
-  vertexShader: /* glsl */ `
-    varying vec2 vUv;
-    void main() {
-      vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }`,
-  fragmentShader: /* glsl */ `
-    uniform sampler2D tDiffuse;
-    uniform vec2 lightPos;
-    uniform float strength;
-    uniform float aspect;
-    varying vec2 vUv;
-    const int SAMPLES = 48;
-    void main() {
-      vec4 base = texture2D(tDiffuse, vUv);
-      if (strength <= 0.0) { gl_FragColor = base; return; }
-      vec2 delta = (vUv - lightPos) * (0.85 / float(SAMPLES));
-      vec2 coord = vUv;
-      vec3 acc = vec3(0.0);
-      float w = 1.0;
-      for (int i = 0; i < SAMPLES; i++) {
-        coord -= delta;
-        vec3 s = texture2D(tDiffuse, coord).rgb;
-        float l = max(dot(s, vec3(0.2126, 0.7152, 0.0722)) - 2.5, 0.0);
-        acc += s * min(l, 4.0) * w;
-        w *= 0.965;
-      }
-      acc /= float(SAMPLES);
-      vec2 d = vUv - lightPos;
-      d.x *= aspect;
-      float a = atan(d.y, d.x);
-      float p = 0.9 * (0.5 + 0.5 * cos(7.0 * a + 11.9)) + 0.6 * (0.5 + 0.5 * cos(13.0 * a + 22.1))
-              + 0.45 * (0.5 + 0.5 * cos(23.0 * a + 39.1)) + 0.3 * (0.5 + 0.5 * cos(41.0 * a + 69.7));
-      p = pow(p / 2.25, 2.0);
-      gl_FragColor = vec4(base.rgb + acc * strength * (0.3 + 0.7 * p), base.a);
-    }`,
+// ---------------------------------------------------------------- Lichtdramaturgie
+// Das Himmelslicht taucht auf, sobald man ins V fliegt, bleibt im Gang eine ruhige, klare Oeffnung
+// und schwillt erst am Ende an. Werte je Paar: [im Gang, Zuwachs am Ende].
+const LOOK = {
+  appear: [0.12, 0.31], // Licht am Ende wird sichtbar (Fortschritt von..bis)
+  swell: [0.82, 0.96], // Licht schwillt an
+  aura: [8, 16], // Helligkeit der Oeffnung
+  spot: [200, 700], // Strahler in den Gang
+  spotZ: -150, // Strahler weit hinter dem Ende: Licht faellt gleichmaessig in den Gang
+  rays: [4, 8], // Strahlenkranz
+  bloom: [0.25, 0.5], // Nachleuchten
+  bloomThreshold: 4.5, // erst darueber leuchtet etwas nach: nur das Himmelslicht (Lichtlinien haben Staerke 4)
+  bloomRadius: 0.2,
+  fog: 0.0045, // Dunst am Ende
+  glowHaze: 3, // wie hell Dunst und Himmel am Ende werden
+  hemi: [1, 0.72], // Licht von Himmel und Boden: draussen, im Gang
+  exposure: [1, 0.56, 0.5], // Belichtung: draussen, im Gang, am Ende
+  niche: [3.5, 6.3], // Nischenlicht: normal, hervorgehoben
 };
 
 function auraTexture() {
@@ -102,12 +75,15 @@ async function start() {
   renderer.shadowMap.autoUpdate = false; // die Szene steht still: Schatten nur einmal berechnen
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(data.colors.sky);
+  const sky = new THREE.Color(data.colors.sky);
   const heaven = new THREE.Color(data.colors.heaven);
-  scene.fog = new THREE.FogExp2(heaven, 0);
+  scene.background = sky.clone();
+  scene.fog = new THREE.FogExp2(heaven.clone(), 0);
 
-  // Himmel und Boden in Patina beleuchten die Szene wie in Blender (Weltlicht mit Staerke 1)
-  scene.add(new THREE.HemisphereLight(data.colors.sky, data.colors.ground, Math.PI));
+  // Himmel und Boden in Patina beleuchten die Szene wie in Blender (Weltlicht mit Staerke 1).
+  // Im Gang wird es etwas weniger: dort verdecken die Waende den Himmel.
+  const hemi = new THREE.HemisphereLight(data.colors.sky, data.colors.ground, Math.PI);
+  scene.add(hemi);
 
   const sun = new THREE.DirectionalLight(0xf7faff, 5.5);
   const sunCenter = new THREE.Vector3(0, 10, -55);
@@ -118,17 +94,20 @@ async function start() {
   Object.assign(sun.shadow.camera, { left: -110, right: 110, top: 110, bottom: -110, near: 10, far: 520 });
   sun.shadow.camera.updateProjectionMatrix();
   sun.shadow.bias = -0.0005;
-  sun.shadow.normalBias = 0.05;
+  sun.shadow.normalBias = 0.15; // gegen Schattenakne (Rautenmuster) auf den gebogenen Waenden
   sun.shadow.intensity = 0.75; // weicher wie in Blender, wo Licht von den weissen Blaettern in den Schatten faellt
   scene.add(sun, sun.target);
 
   // Nischenlichter: warm fuer die Projekte, Patina fuer "Right now"
-  for (const n of data.niches) {
+  // Lampe mittig in der Nische, gut unter der Decke: so leuchtet sie gleichmaessig aus
+  // (direkt unter der Decke wie in Blender gaebe die Punktleuchte dort einen grellen Fleck)
+  const nicheLights = data.niches.map((n) => {
     const color = n.kind === 'right-now' ? data.colors.patina : data.colors.warm;
-    const light = new THREE.PointLight(color, n.hot ? 28 : 12, 5, 2);
-    light.position.copy(v3(n.light));
+    const light = new THREE.PointLight(color, n.hot ? LOOK.niche[1] : LOOK.niche[0], 5, 2);
+    light.position.set(n.center[0], n.center[1] + 0.4, n.center[2]);
     scene.add(light);
-  }
+    return light;
+  });
 
   // Himmelslicht am Ende: weich auslaufender Schein, Strahler in den Gang, Dunst
   const auraMat = new THREE.MeshBasicMaterial({
@@ -139,15 +118,17 @@ async function start() {
     blending: THREE.AdditiveBlending,
     fog: false,
   });
-  const aura = new THREE.Mesh(new THREE.PlaneGeometry(110, 64), auraMat);
-  aura.position.copy(v3(data.lightWall));
+  // Flach und tief: der hellste Teil liegt hinter dem Steg und fuellt die Oeffnung,
+  // nach oben laeuft der Schein aus, statt das ganze V wie eine Wolke zu fuellen.
+  const aura = new THREE.Mesh(new THREE.PlaneGeometry(110, 40), auraMat);
+  aura.position.set(0, data.walkHeight + 2, data.lightWall[2]);
   scene.add(aura);
 
-  const endLight = new THREE.SpotLight(heaven, 0, 170, 0.85, 1, 1.2);
-  endLight.position.copy(v3(data.lightSpot));
+  const endLight = new THREE.SpotLight(heaven, 0, 220, 0.6, 1, 1.2);
+  endLight.position.set(0, data.lightSpot[1], LOOK.spotZ);
   endLight.target.position.set(0, data.walkHeight, -40);
   scene.add(endLight, endLight.target);
-  const rayCenter = new THREE.Vector3(0, data.walkHeight + 6, -data.depth);
+  const rayCenter = aura.position.clone();
 
   const gltf = await new GLTFLoader().loadAsync('assets/szene.glb');
   gltf.scene.traverse((o) => {
@@ -162,23 +143,70 @@ async function start() {
   // -------------------------------------------------------------- Kamera und Fahrt
   const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 3000);
   const cams = data.cameras;
-  const KEYS = [
-    { t: 0.0, pos: [0, 10.5, 205], look: [0, 33, 0], hfov: 36 }, // Zeichen tiefer im Bild: oben Platz fuer die Ueberschrift
-    { t: 0.06, pos: [0, 10, 165], look: [0, 24, 0], hfov: 38 },
-    { t: 0.17, pos: cams['A2-anflug'].position, look: [0, 12.5, -40], hfov: 62 },
-    { t: 0.25, pos: [0, 9.4, 15], look: [0, 9.6, -40], hfov: 66 },
-    { t: 0.31, pos: [0, 8.7, 2], look: [0, 9.8, -60], hfov: 70 },
-    { t: 0.38, pos: cams['N1-gang'].position, look: [0, 10.2, -70], hfov: 74 },
-    { t: 0.8, pos: cams['E1-ende'].position, look: [0, 11.7, -200], hfov: 74 },
-    { t: 0.92, pos: cams['E2-licht'].position, look: [0, 10.7, -200], hfov: 74 },
-    { t: 1.0, pos: [0, 8.7, -114], look: [0, 10, -200], hfov: 80 },
-  ];
-  const posCurve = new THREE.CatmullRomCurve3(KEYS.map((k) => v3(k.pos)), false, 'centripetal');
-  const lookCurve = new THREE.CatmullRomCurve3(KEYS.map((k) => v3(k.look)), false, 'centripetal');
+  const hero = document.querySelector('.station--hero');
+  const hint = document.querySelector('.scroll-hint');
+  const LOGO = { halfWidth: 40.1, bottom: 0, top: 36.1 }; // das Zeichen von vorn, Vorderkante bei z = 0
+
+  // Kamera bei pos so ausrichten, dass das Zeichen das Band zwischen top und bottom (Anteile der
+  // Bildhoehe von oben) genau fuellt. Waere es dann breiter als maxWidth, wird es kleiner und mittig ins Band gesetzt.
+  function frameLogo(pos, top, bottom, maxWidth, aspect) {
+    const d = pos[2];
+    const aTop = Math.atan((LOGO.top - pos[1]) / d);
+    const aBot = Math.atan((LOGO.bottom - pos[1]) / d);
+    const yTop = 1 - 2 * top;
+    const yBot = 1 - 2 * bottom;
+    let lo = 1e-3;
+    let hi = 10; // tan(halbes senkrechtes Sichtfeld)
+    for (let i = 0; i < 40; i++) {
+      const mid = (lo + hi) / 2;
+      if (Math.atan(yTop * mid) - Math.atan(yBot * mid) > aTop - aBot) hi = mid;
+      else lo = mid;
+    }
+    let tanV = (lo + hi) / 2;
+    let pitch = aTop - Math.atan(yTop * tanV);
+    const tanFitWidth = LOGO.halfWidth / d / (maxWidth * aspect);
+    if (tanFitWidth > tanV) {
+      tanV = tanFitWidth;
+      pitch = (aTop + aBot) / 2 - Math.atan(((yTop + yBot) / 2) * tanV);
+    }
+    const hfov = THREE.MathUtils.radToDeg(2 * Math.atan(tanV * aspect));
+    return { pos, look: [0, pos[1] + d * Math.tan(pitch), 0], hfov };
+  }
+
+  // Stationen der Fahrt. Die ersten beiden richten sich nach dem Bildschirm: das Zeichen steht
+  // unter der Ueberschrift und ueber dem Scroll-Hinweis, auf dem Handy so breit wie moeglich.
+  // Im Hochformat blickt die Kamera im Gang etwas hoeher: mehr Licht und Strahlen, weniger Boden.
+  let KEYS = [];
+  let posCurve;
+  let lookCurve;
+  let vmax = 72;
+  function buildPath() {
+    const aspect = camera.aspect;
+    const portrait = smoothstep(1.2, 0.6, aspect);
+    const textBottom = hero.getBoundingClientRect().bottom / innerHeight;
+    const hintTop = getComputedStyle(hint).display === 'none' ? 1 : hint.getBoundingClientRect().top / innerHeight;
+    const bottom = Math.min(hintTop - 0.03, 0.94); // ueber dem Scroll-Hinweis
+    const top = Math.min(textBottom + 0.05, bottom - 0.3);
+    const up = 1.6 * portrait;
+    vmax = lerp(72, 78, portrait);
+    KEYS = [
+      { t: 0.0, ...frameLogo([0, 10.5, 205], top, bottom, 0.84, aspect) },
+      { t: 0.06, ...frameLogo([0, 10, 165], 0.22, 0.86, lerp(0.8, 1, portrait), aspect) },
+      { t: 0.17, pos: cams['A2-anflug'].position, look: [0, 12.5 + up, -40], hfov: 62 },
+      { t: 0.25, pos: [0, 9.4, 15], look: [0, 9.6 + up, -40], hfov: 66 },
+      { t: 0.31, pos: [0, 8.7, 2], look: [0, 9.8 + up, -60], hfov: 70 },
+      { t: 0.38, pos: cams['N1-gang'].position, look: [0, 10.2 + up, -70], hfov: 74 },
+      { t: 0.8, pos: cams['E1-ende'].position, look: [0, 11.7 + up * 2, -200], hfov: 74 },
+      { t: 0.92, pos: cams['E2-licht'].position, look: [0, 10.7 + up * 2, -200], hfov: 74 },
+      { t: 1.0, pos: [0, 8.7, -114], look: [0, 10, -200], hfov: 80 },
+    ];
+    posCurve = new THREE.CatmullRomCurve3(KEYS.map((k) => v3(k.pos)), false, 'centripetal');
+    lookCurve = new THREE.CatmullRomCurve3(KEYS.map((k) => v3(k.look)), false, 'centripetal');
+  }
 
   function applyFov(hfov) {
     let v = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(hfov) / 2) / camera.aspect);
-    v = Math.min(v, THREE.MathUtils.degToRad(72)); // Hochformat: nicht verzerren, lieber seitlich beschneiden
+    v = Math.min(v, THREE.MathUtils.degToRad(vmax)); // Hochformat: nicht verzerren, lieber seitlich beschneiden
     camera.fov = THREE.MathUtils.radToDeg(v);
     camera.updateProjectionMatrix();
   }
@@ -204,31 +232,41 @@ async function start() {
   const composer = new EffectComposer(renderer);
   composer.setPixelRatio(renderer.getPixelRatio());
   composer.addPass(new RenderPass(scene, camera));
-  const rays = new ShaderPass(GodRaysShader);
+  const rays = new HeavenRaysPass(scene, camera, aura);
   composer.addPass(rays);
   // Schwelle ueber dem Weiss der Waende: nur Lichtlinien, Nischen und das Himmelslicht leuchten nach
-  const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.35, 0.65, 2.0);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), LOOK.bloom[0], LOOK.bloomRadius, LOOK.bloomThreshold);
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
 
   // -------------------------------------------------------------- Zustand je Fortschritt
   const tmp = new THREE.Vector3();
+  const tmpColor = new THREE.Color();
   function update(t) {
     placeCamera(t);
 
-    // Das Licht waechst mit der Fahrt. Im Gang sinkt die Belichtung wie beim Auge, das ins Helle blickt;
-    // so bleiben die Waende ruhig und nur die Oeffnung strahlt. Ganz am Ende uebernimmt der Schleier.
-    const glow = smoothstep(0.3, 0.97, t);
-    auraMat.color.copy(heaven).multiplyScalar(12 * glow);
-    endLight.intensity = 200 * glow;
-    scene.fog.density = 0.003 * smoothstep(0.8, 1.0, t);
-    renderer.toneMappingExposure = 1 - 0.45 * smoothstep(0.3, 0.45, t) - 0.15 * smoothstep(0.75, 0.95, t);
+    const appear = smoothstep(LOOK.appear[0], LOOK.appear[1], t);
+    const swell = smoothstep(LOOK.swell[0], LOOK.swell[1], t);
+    const inside = smoothstep(0.22, 0.36, t);
+    auraMat.color.copy(heaven).multiplyScalar(LOOK.aura[0] * appear + LOOK.aura[1] * swell);
+    endLight.intensity = LOOK.spot[0] * appear + LOOK.spot[1] * swell;
+    endLight.position.z = LOOK.spotZ;
+    hemi.intensity = Math.PI * lerp(LOOK.hemi[0], LOOK.hemi[1], inside);
+    bloom.strength = LOOK.bloom[0] + LOOK.bloom[1] * swell;
+    bloom.threshold = LOOK.bloomThreshold;
+    bloom.radius = LOOK.bloomRadius;
+    // Am Ende gehen Dunst und Himmel mit ins Licht ueber (Werte ueber 1: leuchtend statt grau)
+    scene.fog.density = LOOK.fog * swell;
+    scene.fog.color.copy(heaven).multiplyScalar(1 + LOOK.glowHaze * swell);
+    scene.background.copy(sky).lerp(tmpColor.copy(heaven).multiplyScalar(LOOK.glowHaze), swell * swell);
+    renderer.toneMappingExposure =
+      lerp(LOOK.exposure[0], LOOK.exposure[1], inside) + (LOOK.exposure[2] - LOOK.exposure[1]) * swell;
 
     camera.updateMatrixWorld();
     tmp.copy(rayCenter).project(camera);
     const visible = tmp.z < 1 && Math.abs(tmp.x) < 1.6 && Math.abs(tmp.y) < 1.6;
-    rays.uniforms.lightPos.value.set((tmp.x + 1) / 2, (tmp.y + 1) / 2);
-    rays.uniforms.strength.value = visible ? 0.4 * glow : 0;
+    rays.lightPos.set((tmp.x + 1) / 2, (tmp.y + 1) / 2);
+    rays.strength = visible ? LOOK.rays[0] * appear + LOOK.rays[1] * swell : 0;
 
     const end = smoothstep(0.93, 0.995, t);
     veil.style.opacity = end.toFixed(3);
@@ -278,7 +316,7 @@ async function start() {
     renderer.setSize(w, h, false);
     composer.setSize(w, h);
     camera.aspect = w / h;
-    rays.uniforms.aspect.value = w / h;
+    buildPath();
     update(shown);
     composer.render();
   }
@@ -288,11 +326,36 @@ async function start() {
     wake();
   }, { passive: true });
   addEventListener('resize', resize);
+  document.fonts?.ready.then(resize); // die Ueberschrift ist erst mit geladener Schrift endgueltig hoch
 
   readScroll();
   shown = target;
   resize();
   loader.classList.add('is-done');
+
+  // Feinschliff: mit ?dev laesst sich jede Stelle der Fahrt direkt ansteuern und als Kontaktbogen speichern
+  if (new URLSearchParams(location.search).has('dev')) {
+    const { install } = await import('./dev.js');
+    install({
+      update,
+      render: () => composer.render(),
+      restore: () => {
+        update(shown);
+        composer.render();
+      },
+      renderer,
+      veil,
+      look: LOOK,
+      rays,
+      bloom,
+      endLight,
+      aura,
+      scene,
+      sun,
+      nicheLights,
+      niches: data.niches,
+    });
+  }
 }
 
 // Kontakt: E-Mail-Adresse kopieren
