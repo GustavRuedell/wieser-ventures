@@ -31,10 +31,14 @@ const lerp = THREE.MathUtils.lerp;
 // Das Himmelslicht taucht auf, sobald man ins V fliegt, bleibt im Gang eine ruhige, klare Oeffnung
 // und schwillt erst am Ende an. Werte je Paar: [im Gang, Zuwachs am Ende].
 const LOOK = {
+  // Der Gang zeigt sich erst, wenn die Kamera durch die Vorderkante fliegt (Abstand der Kamera vor der Kante in
+  // Metern: von..bis). Dann liegen Stegkante, Schacht und Beginn des Galeriebands schon ausserhalb des Bildes.
+  reveal: [-0.3, 1.2],
   appear: [0.12, 0.31], // Licht am Ende wird sichtbar (Fortschritt von..bis)
   swell: [0.82, 0.96], // Licht schwillt an
   aura: [8, 16], // Helligkeit der Oeffnung
-  spot: [200, 700], // Strahler in den Gang
+  heaven: [0.8, 2.5], // gebackenes Licht des Strahlers auf Waenden und Steg (Ebene b)
+  spot: [200, 700], // Strahler in den Gang: nur noch fuer den Glanz auf dem Steg
   spotZ: -150, // Strahler weit hinter dem Ende: Licht faellt gleichmaessig in den Gang
   rays: [4, 8], // Strahlenkranz
   bloom: [0.25, 0.5], // Nachleuchten
@@ -42,10 +46,50 @@ const LOOK = {
   bloomRadius: 0.2,
   fog: 0.0045, // Dunst am Ende
   glowHaze: 3, // wie hell Dunst und Himmel am Ende werden
-  hemi: [1, 0.72], // Licht von Himmel und Boden: draussen, im Gang
-  exposure: [1, 0.56, 0.5], // Belichtung: draussen, im Gang, am Ende
-  niche: [3.5, 6.3], // Nischenlicht: normal, hervorgehoben
+  exposure: [1, 0.36, 0.32], // Belichtung: draussen, im Gang, am Ende (Blender-Renders im Gang: -1.6 Blenden)
+  gloss: [1, 2.5], // Spiegelung im Gang (Steg, Galeriewand): im Gang, Zuwachs am Ende
 };
+
+// ---------------------------------------------------------------- Gebackenes Licht
+// Die Beleuchtung kommt aus Cycles (3d/scripts/bake_web.py): Lichtkarte a = Himmel, Sonne, Nischen,
+// Lichtlinien; Lichtkarte b = Strahler am Ende, mit dem Scrollen eingeblendet. Die Karten sind in 8 Bit
+// verpackt (durch scale geteilt, sRGB-Kurve); die Grafikkarte entpackt sRGB, scale stellt die Helligkeit her.
+// Grundfarbe schwarz: Echtzeit-Licht fuegt nur noch Glanz hinzu, kein zweites Mal diffuses Licht.
+function bakedMaterial(texA, scaleA, layerB, roughness, heavenGain, spotGloss) {
+  const m = new THREE.MeshStandardMaterial({
+    color: 0x000000,
+    metalness: 0,
+    roughness,
+    emissive: 0xffffff,
+    emissiveIntensity: scaleA,
+    emissiveMap: texA,
+  });
+  m.onBeforeCompile = (shader) => {
+    if (layerB) {
+      shader.uniforms.heavenMap = { value: layerB.tex };
+      shader.uniforms.heavenScale = { value: layerB.scale };
+      shader.uniforms.heavenGain = heavenGain;
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform sampler2D heavenMap;\nuniform float heavenScale;\nuniform float heavenGain;')
+        .replace(
+          '#include <emissivemap_fragment>',
+          '#include <emissivemap_fragment>\n\ttotalEmissiveRadiance += texture2D( heavenMap, vEmissiveMapUv ).rgb * heavenScale * heavenGain;',
+        );
+    }
+    if (!spotGloss) ignoreDirectLight(shader);
+  };
+  m.customProgramCacheKey = () => `gebacken-${layerB ? 'b' : 'a'}-${spotGloss ? 'glanz' : 'ohne'}`;
+  return m;
+}
+
+// Der Strahler am Ende ist nur fuer den Glanz im Gang da. Ohne Schatten schiene er durch die Blaetter auch
+// auf Boden und Aussenhaut: diese Flaechen nehmen deshalb kein direktes Licht an (nur Lichtkarte und Umgebung).
+function ignoreDirectLight(shader) {
+  shader.fragmentShader = shader.fragmentShader.replace(
+    '#include <lights_fragment_end>',
+    '#include <lights_fragment_end>\n\treflectedLight.directDiffuse = vec3( 0.0 );\n\treflectedLight.directSpecular = vec3( 0.0 );',
+  );
+}
 
 function auraTexture() {
   const c = document.createElement('canvas');
@@ -67,47 +111,16 @@ async function start() {
   const data = await (await fetch('assets/szene.json')).json();
 
   // -------------------------------------------------------------- Renderer und Szene
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  // Kantenglaettung passiert im Zwischenspeicher der Nachbearbeitung (siehe composer), nicht im Canvas
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
   renderer.toneMapping = THREE.AgXToneMapping; // wie in den Blender-Renders
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFShadowMap;
-  renderer.shadowMap.autoUpdate = false; // die Szene steht still: Schatten nur einmal berechnen
 
   const scene = new THREE.Scene();
   const sky = new THREE.Color(data.colors.sky);
   const heaven = new THREE.Color(data.colors.heaven);
   scene.background = sky.clone();
   scene.fog = new THREE.FogExp2(heaven.clone(), 0);
-
-  // Himmel und Boden in Patina beleuchten die Szene wie in Blender (Weltlicht mit Staerke 1).
-  // Im Gang wird es etwas weniger: dort verdecken die Waende den Himmel.
-  const hemi = new THREE.HemisphereLight(data.colors.sky, data.colors.ground, Math.PI);
-  scene.add(hemi);
-
-  const sun = new THREE.DirectionalLight(0xf7faff, 5.5);
-  const sunCenter = new THREE.Vector3(0, 10, -55);
-  sun.position.copy(sunCenter).addScaledVector(v3(data.sunDirection).normalize(), -240);
-  sun.target.position.copy(sunCenter);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
-  Object.assign(sun.shadow.camera, { left: -110, right: 110, top: 110, bottom: -110, near: 10, far: 520 });
-  sun.shadow.camera.updateProjectionMatrix();
-  sun.shadow.bias = -0.0005;
-  sun.shadow.normalBias = 0.15; // gegen Schattenakne (Rautenmuster) auf den gebogenen Waenden
-  sun.shadow.intensity = 0.75; // weicher wie in Blender, wo Licht von den weissen Blaettern in den Schatten faellt
-  scene.add(sun, sun.target);
-
-  // Nischenlichter: warm fuer die Projekte, Patina fuer "Right now"
-  // Lampe mittig in der Nische, gut unter der Decke: so leuchtet sie gleichmaessig aus
-  // (direkt unter der Decke wie in Blender gaebe die Punktleuchte dort einen grellen Fleck)
-  const nicheLights = data.niches.map((n) => {
-    const color = n.kind === 'right-now' ? data.colors.patina : data.colors.warm;
-    const light = new THREE.PointLight(color, n.hot ? LOOK.niche[1] : LOOK.niche[0], 5, 2);
-    light.position.set(n.center[0], n.center[1] + 0.4, n.center[2]);
-    scene.add(light);
-    return light;
-  });
 
   // Himmelslicht am Ende: weich auslaufender Schein, Strahler in den Gang, Dunst
   const auraMat = new THREE.MeshBasicMaterial({
@@ -130,15 +143,54 @@ async function start() {
   scene.add(endLight, endLight.target);
   const rayCenter = aura.position.clone();
 
-  const gltf = await new GLTFLoader().loadAsync('assets/szene.glb');
+  // Szene und Lichtkarten parallel laden
+  const texLoader = new THREE.TextureLoader();
+  const anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy()); // scharf auch im flachen Blick
+  const loadTex = (url) =>
+    texLoader.loadAsync(url).then((tex) => {
+      tex.flipY = false; // UVs aus glTF
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = anisotropy;
+      return tex;
+    });
+  const files = Object.values(data.baked).flatMap((b) => [b.a?.file, b.b?.file]).filter(Boolean);
+  const [gltf, ...texList] = await Promise.all([new GLTFLoader().loadAsync('assets/szene.glb'), ...files.map(loadTex)]);
+  const textures = Object.fromEntries(files.map((f, i) => [f, texList[i]]));
+
+  const heavenGain = { value: 0 };
+  const bakedMats = {};
+  const inCorridor = new Set(['gang', 'nischen', 'steg']); // nur hier glaenzt der Strahler
+  for (const [name, b] of Object.entries(data.baked)) {
+    if (b.color) {
+      // Der ferne Boden ist gleichmaessig hell: feste Farbe, aber derselbe Glanz wie der gebackene Boden
+      const far = new THREE.MeshStandardMaterial({
+        color: 0x000000,
+        roughness: data.baked.boden?.rough ?? 0.25,
+        emissive: new THREE.Color().setRGB(...b.color, THREE.LinearSRGBColorSpace),
+      });
+      far.onBeforeCompile = ignoreDirectLight;
+      bakedMats[name] = far;
+      continue;
+    }
+    bakedMats[name] = bakedMaterial(
+      textures[b.a.file],
+      b.a.scale,
+      b.b && { tex: textures[b.b.file], scale: b.b.scale },
+      b.rough,
+      heavenGain,
+      inCorridor.has(name),
+    );
+  }
   gltf.scene.traverse((o) => {
     if (!o.isMesh) return;
-    const glowing = o.material.emissive && o.material.emissive.getHex() !== 0;
-    o.castShadow = !glowing;
-    o.receiveShadow = !glowing;
+    for (let n = o; n; n = n.parent) {
+      if (bakedMats[n.name]) {
+        o.material = bakedMats[n.name];
+        break;
+      }
+    }
   });
   scene.add(gltf.scene);
-  renderer.shadowMap.needsUpdate = true;
 
   // -------------------------------------------------------------- Kamera und Fahrt
   const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 3000);
@@ -229,29 +281,53 @@ async function start() {
   }
 
   // -------------------------------------------------------------- Nachbearbeitung
-  const composer = new EffectComposer(renderer);
+  const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType }));
   composer.setPixelRatio(renderer.getPixelRatio());
   composer.addPass(new RenderPass(scene, camera));
   const rays = new HeavenRaysPass(scene, camera, aura);
   composer.addPass(rays);
-  // Schwelle ueber dem Weiss der Waende: nur Lichtlinien, Nischen und das Himmelslicht leuchten nach
+  // Hohe Schwelle: nur das Himmelslicht leuchtet nach, Waende und Lichtlinien bleiben klar
   const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), LOOK.bloom[0], LOOK.bloomRadius, LOOK.bloomThreshold);
   composer.addPass(bloom);
-  composer.addPass(new OutputPass());
+  // Am Schluss ein feines Rauschen unter der Wahrnehmungsschwelle: keine Farbstufen in weichen Verlaeufen
+  const output = new OutputPass();
+  output.material.fragmentShader = output.material.fragmentShader.replace(
+    /}\s*$/,
+    '\tgl_FragColor.rgb += ( fract( sin( dot( gl_FragCoord.xy, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 ) - 0.5 ) / 255.0;\n}',
+  );
+  output.material.needsUpdate = true;
+  composer.addPass(output);
+  // Kantenglaettung (MSAA) nur im Zwischenspeicher, in den die Szene gezeichnet wird: das ist der readBuffer,
+  // weil pro Bild genau zweimal getauscht wird (Strahlen, Ausgabe). 2-fach: auf der Laptop-Grafik kostet
+  // 4-fach rund 6 ms, 2-fach rund 1 ms, sichtbar ist kaum ein Unterschied.
+  if (renderer.extensions.has('EXT_color_buffer_float')) composer.readBuffer.samples = 2;
 
   // -------------------------------------------------------------- Zustand je Fortschritt
   const tmp = new THREE.Vector3();
   const tmpColor = new THREE.Color();
-  function update(t) {
-    placeCamera(t);
+  let gapMesh = null; // Maske fuer das Startbild, entsteht nach den Spiegelungen (siehe unten)
+  // view: feste Kamera {position, target, hfov} statt der Fahrt (zum Vergleich mit den Blender-Renders)
+  function update(t, view) {
+    if (view) {
+      camera.position.copy(v3(view.position));
+      camera.lookAt(v3(view.target));
+      applyFov(view.hfov);
+    } else {
+      placeCamera(t);
+    }
 
     const appear = smoothstep(LOOK.appear[0], LOOK.appear[1], t);
     const swell = smoothstep(LOOK.swell[0], LOOK.swell[1], t);
-    const inside = smoothstep(0.22, 0.36, t);
+    const inside = smoothstep(0.3, 0.38, t); // Belichtung passt sich an, sobald man im Gang ist (wie das Auge)
+    if (gapMesh) {
+      gapMesh.material.opacity = smoothstep(LOOK.reveal[0], LOOK.reveal[1], camera.position.z);
+      gapMesh.visible = gapMesh.material.opacity > 0.001;
+    }
     auraMat.color.copy(heaven).multiplyScalar(LOOK.aura[0] * appear + LOOK.aura[1] * swell);
     endLight.intensity = LOOK.spot[0] * appear + LOOK.spot[1] * swell;
     endLight.position.z = LOOK.spotZ;
-    hemi.intensity = Math.PI * lerp(LOOK.hemi[0], LOOK.hemi[1], inside);
+    heavenGain.value = LOOK.heaven[0] * appear + LOOK.heaven[1] * swell;
+    for (const m of glossInside) m.envMapIntensity = LOOK.gloss[0] + LOOK.gloss[1] * swell;
     bloom.strength = LOOK.bloom[0] + LOOK.bloom[1] * swell;
     bloom.threshold = LOOK.bloomThreshold;
     bloom.radius = LOOK.bloomRadius;
@@ -279,6 +355,89 @@ async function start() {
       o.el.classList.toggle('is-on', a > 0.5);
     }
   }
+
+  // -------------------------------------------------------------- Spiegelungen
+  // Die Szene wird einmal rundum aufgenommen und weichgezeichnet (PMREM): im Gang mit der hellen Oeffnung,
+  // vor dem Zeichen mit Himmel, Boden und Blaettern. Darin glaenzen Steg, Waende und Boden wie in Blender
+  // (gebacken wird nur das diffuse Licht, Glanz haengt vom Blickwinkel ab).
+  const glossInside = [bakedMats.steg, bakedMats.gang, bakedMats.nischen].filter(Boolean);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const capture = (t, position) => {
+    update(t, data.cameras['A1-zeichen']); // nur der Lichtzustand zaehlt, die Fahrt ist noch nicht aufgebaut
+    return pmrem.fromScene(scene, 0, 0.1, 1000, { size: 256, position }).texture;
+  };
+  const envInside = capture(0.5, new THREE.Vector3(0, data.eyeHeight, -50));
+  const envOutside = capture(0, new THREE.Vector3(0, 12, 80));
+  pmrem.dispose();
+  for (const m of Object.values(bakedMats)) {
+    m.envMap = glossInside.includes(m) ? envInside : envOutside;
+    m.needsUpdate = true;
+  }
+
+  // -------------------------------------------------------------- Startbild ohne Gang
+  // Im Startbild steht nur das Zeichen. Dicht hinter der Vorderkante fuellt eine Maske die Luecke zwischen den
+  // Blaettern (Umriss aus dem Logo, siehe export_web.front_gap) und zeigt, was ohne Gang dahinter laege: Der
+  // Blickstrahl wird bis zum Boden verlaengert; trifft er ihn, wird genau wie der echte Boden schattiert (gleiches
+  // Grundlicht, gleiche Spiegelung), sonst steht dort die Himmelsfarbe. So laeuft der Horizont nahtlos durch.
+  // Beim Anflug blendet die Maske aus: aus dem flachen Zeichen wird ein Raum.
+  gapMesh = (() => {
+    const { depth, rows } = data.frontGap;
+    const pos = [];
+    const idx = [];
+    rows.forEach(([y, xl, xr], i) => {
+      pos.push(xl, y, depth, xr, y, depth);
+      if (i > 0) {
+        const a = (i - 1) * 2;
+        idx.push(a, a + 1, a + 3, a, a + 3, a + 2);
+      }
+    });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setIndex(idx);
+
+    const ground = new THREE.Box3();
+    for (const name of ['boden', 'boden-fern']) {
+      const o = gltf.scene.getObjectByName(name);
+      if (o) ground.expandByObject(o);
+    }
+    const far = bakedMats['boden-fern'];
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0x000000,
+      roughness: far.roughness,
+      emissive: far.emissive.clone(),
+      envMap: envOutside,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.skyColor = { value: scene.background }; // dieselbe Farbe wie der Hintergrund, auch spaeter
+      shader.uniforms.groundMin = { value: new THREE.Vector2(ground.min.x, ground.min.z) };
+      shader.uniforms.groundMax = { value: new THREE.Vector2(ground.max.x, ground.max.z) };
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vGapWorld;')
+        .replace('#include <project_vertex>', '#include <project_vertex>\n\tvGapWorld = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vGapWorld;\nuniform vec3 skyColor;\nuniform vec2 groundMin;\nuniform vec2 groundMax;')
+        .replace(
+          '#include <normal_fragment_maps>',
+          `#include <normal_fragment_maps>
+	vec3 gapDir = normalize( vGapWorld - cameraPosition );
+	float gapT = gapDir.y < -1e-5 ? - cameraPosition.y / gapDir.y : -1.0;
+	vec2 gapHit = cameraPosition.xz + gapDir.xz * gapT;
+	if ( gapT <= 0.0 || any( lessThan( gapHit, groundMin ) ) || any( greaterThan( gapHit, groundMax ) ) ) {
+		gl_FragColor = vec4( skyColor, opacity );
+		return;
+	}
+	normal = normalize( ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz ); // wie der Boden: nach oben`,
+        );
+      ignoreDirectLight(shader); // wie der echte Boden: kein Glanz vom Strahler
+    };
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.renderOrder = 1; // nach dem Gang zeichnen, damit die Maske ihn beim Ausblenden ueberdeckt
+    scene.add(mesh);
+    return mesh;
+  })();
 
   // -------------------------------------------------------------- Scrollen und Zeichnen (nur bei Bewegung)
   let target = 0;
@@ -351,9 +510,13 @@ async function start() {
       endLight,
       aura,
       scene,
-      sun,
-      nicheLights,
+      heavenGain,
       niches: data.niches,
+      cams: data.cameras,
+      composer,
+      camera,
+      gltf,
+      gapMesh,
     });
   }
 }

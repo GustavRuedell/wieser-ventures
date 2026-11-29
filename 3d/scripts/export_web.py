@@ -58,19 +58,41 @@ def niche_data(leaves):
     return out, xb
 
 
-def main():
-    cw = szene.COLORWAYS[COLORWAY]
-    cams = szene.build_scene(cw)
-    cam_data = {}
+def front_gap(leaves, depth=0.3, margin=0.15, step=0.25):
+    """Umriss der Luecke zwischen den Blaettern an der Vorderkante, fuer die Maske im Startbild (three.js:
+    je Hoehe y die linke und rechte Kante). Die Kanten reichen etwas in die Blaetter hinein: dort verdecken
+    die Blaetter die Maske, so bleibt am Rand kein Spalt. depth: Abstand hinter der Vorderkante."""
+    top = min(max(z for _, z in leaves[s]) for s in leaves) - 0.05
+    rows = []
+    n = int(top / step)
+    for i in range(n + 1):
+        z = min(i * step, top)
+        rows.append([round(z, 3), round(szene.inner_x(leaves["L"], z) - margin, 3),
+                     round(szene.inner_x(leaves["R"], z) + margin, 3)])
+    if rows[-1][0] < top:
+        rows.append([round(top, 3), round(szene.inner_x(leaves["L"], top) - margin, 3),
+                     round(szene.inner_x(leaves["R"], top) + margin, 3)])
+    return {"depth": -depth, "rows": rows}
+
+
+def camera_data(cams):
+    out = {}
     for name, ob in cams.items():
         cam = ob.data
         # Blickrichtung direkt aus der Drehung (matrix_world ist ohne Szenen-Update noch nicht gesetzt)
         target = ob.location + ob.rotation_euler.to_quaternion() @ szene.Vector((0.0, 0.0, -10.0))
-        cam_data[name] = {
+        out[name] = {
             "position": to_three(ob.location),
             "target": to_three(target),
             "hfov": round(math.degrees(2 * math.atan(cam.sensor_width / 2 / cam.lens)), 2),
         }
+    return out
+
+
+def main():
+    """Echtzeit-Fassung (ohne gebackenes Licht). Die gebackene Fassung schreibt bake_web.py."""
+    cw = szene.COLORWAYS[COLORWAY]
+    cam_data = camera_data(szene.build_scene(cw))
     for ob in list(bpy.data.objects):
         if ob.type in {"LIGHT", "CAMERA"} or ob.name in ("Licht-Dunst", "Licht-Flaeche"):
             bpy.data.objects.remove(ob, do_unlink=True)
@@ -79,7 +101,10 @@ def main():
     glb = os.path.join(OUT_DIR, "szene.glb")
     bpy.ops.export_scene.gltf(filepath=glb, export_format="GLB", export_yup=True, export_apply=True)
     print(f"GLB: {glb} ({os.path.getsize(glb) / 1024:.0f} KB)", flush=True)
+    write_json(cw, cam_data)
 
+
+def write_json(cw, cam_data, extra=None):
     leaves = szene.read_leaves()
     niches, xb = niche_data(leaves)
     sun_rot = (math.radians(25), math.radians(12))
@@ -105,6 +130,8 @@ def main():
         "lightSpot": to_three((0.0, szene.DEPTH + 16.0, szene.WALK_Z + 9.0)),
         "cameras": cam_data,
         "niches": niches,
+        "frontGap": front_gap(leaves),
+        **(extra or {}),
     }
     path = os.path.join(OUT_DIR, "szene.json")
     with open(path, "w", encoding="utf-8") as fh:
@@ -112,4 +139,5 @@ def main():
     print(f"JSON: {path}", flush=True)
 
 
-main()
+if __name__ == "__main__":
+    main()

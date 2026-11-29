@@ -5,6 +5,9 @@
 # .blend-Dateien entstehen jederzeit neu aus 3d/scripts/rohbau.py
 3d/blend/
 
+# Gebackene Lichtkarten in Gleitkomma (gross); die Website bekommt verpackte WebP-Dateien
+3d/bake/
+
 # Vorschau-Renders sind nur Zwischenschritte
 3d/renders/*-vorschau/
 

@@ -6,7 +6,8 @@ const STATIONS = [
   0.45, 0.52, 0.6, 0.68, 0.75, 0.8, 0.85, 0.9, 0.93, 0.95, 0.97, 1,
 ];
 
-// Eintraege sind Fortschrittswerte oder { t, label, set } - set(look) darf Werte fuer dieses Bild aendern.
+// Eintraege sind Fortschrittswerte oder { t, label, set, view } - set(look) darf Werte fuer dieses Bild
+// aendern, view ist der Name einer Blender-Kamera (Bild aus genau dieser Position, zum Vergleich).
 export function install(app) {
   async function sheet(name, items = STATIONS, cols = 4, cellW = 420) {
     const src = app.renderer.domElement;
@@ -18,10 +19,10 @@ export function install(app) {
     g.font = '600 13px Jost, sans-serif';
     const saved = JSON.stringify(app.look);
     items.forEach((item, i) => {
-      const { t, label = t.toFixed(2), set } = typeof item === 'number' ? { t: item } : item;
+      const { t, label = t.toFixed(2), set, view } = typeof item === 'number' ? { t: item } : item;
       Object.assign(app.look, JSON.parse(saved));
       set?.(app.look);
-      app.update(t);
+      app.update(t, view && app.cams[view]);
       app.render();
       const x = (i % cols) * cellW;
       const y = Math.floor(i / cols) * cellH;
