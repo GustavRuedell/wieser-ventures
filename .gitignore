@@ -10,3 +10,6 @@
 
 # Lokale Claude-Einstellungen
 .claude/settings.local.json
+
+# Python-Zwischendateien
+__pycache__/
