@@ -445,6 +445,23 @@ def niche(i, yc, side, xw, cut_coll, panel_mat, energy, color):
     return Vector((s * (xw + 0.6), yc, nz + NICHE_H / 2))
 
 
+def front_plate(leaves, mat):
+    """Schliesst den dunklen Spalt unter dem Steg am Eingang, in Bodenfarbe: von vorn wirkt die Flaeche
+    wie Untergrund, die Logo-Form bleibt unberuehrt."""
+    zs = [0.3 + (WALK_Z - 0.8) * k / 20 for k in range(21)]
+    poly = [(inner_x(leaves["L"], z) - 0.15, z) for z in zs] + [(inner_x(leaves["R"], z) + 0.15, z) for z in reversed(zs)]
+    bm = bmesh.new()
+    front = [bm.verts.new((x, 1.0, z)) for x, z in poly]
+    back = [bm.verts.new((x, 1.6, z)) for x, z in poly]
+    bm.faces.new(front)
+    bm.faces.new(list(reversed(back)))
+    for i in range(len(poly)):
+        j = (i + 1) % len(poly)
+        bm.faces.new((front[i], front[j], back[j], back[i]))
+    make_outward(bm)
+    return mesh_object("Eingang-Abschluss", bm, mat)
+
+
 def heaven_light(walk_mat):
     """Himmelslicht am Ende des Gangs, frontal von vorn: eine leuchtende Flaeche hinter der Oeffnung,
     ein starker Strahler in den Gang und Dunst, der das Licht sichtbar macht. Der Steg fuehrt ins Licht."""
@@ -549,7 +566,9 @@ def build_scene(cw):
             (WALK_Z, WALK_Z + 0.05), mat=line_mat)
     width = max(xb.values()) + 0.6
     walk_mat = material("Steg", cw["walk"], rough=0.3)
+    ground_mat = material("Boden", cw["ground"], rough=0.25)
     box("Steg", (-width, width), (WALK_Y0, DEPTH), (WALK_Z - 0.5, WALK_Z), mat=walk_mat)
+    front_plate(leaves, ground_mat)
 
     # Nischen: fuenf Projekte, dann "Right now" in Patina-Licht
     cams = dict(CAMERAS)
@@ -573,7 +592,7 @@ def build_scene(cw):
     bm = bmesh.new()
     bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=600.0)
     bmesh.ops.translate(bm, verts=bm.verts[:], vec=(0.0, DEPTH, 0.0))
-    mesh_object("Boden", bm, material("Boden", cw["ground"], rough=0.25))
+    mesh_object("Boden", bm, ground_mat)
     heaven_light(walk_mat)
     set_world(cw["sky"], 1.0)
     strength, color = cw["sun"]
