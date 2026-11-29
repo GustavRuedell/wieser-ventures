@@ -58,10 +58,11 @@ def niche_data(leaves):
     return out, xb
 
 
-def front_gap(leaves, depth=0.3, margin=0.15, step=0.25):
+def front_gap(leaves, depth=-0.05, margin=0.03, step=0.25):
     """Umriss der Luecke zwischen den Blaettern an der Vorderkante, fuer die Maske im Startbild (three.js:
-    je Hoehe y die linke und rechte Kante). Die Kanten reichen etwas in die Blaetter hinein: dort verdecken
-    die Blaetter die Maske, so bleibt am Rand kein Spalt. depth: Abstand hinter der Vorderkante."""
+    je Hoehe y die linke und rechte Kante). depth: Abstand hinter der Vorderkante - negativ, also knapp davor,
+    weil die weisse Platte unter dem Steg buendig mit den Blaettern abschliesst und mit verdeckt werden muss.
+    margin: die Maske reicht 3 cm in die Blaetter hinein, damit am Rand kein Spalt bleibt."""
     top = min(max(z for _, z in leaves[s]) for s in leaves) - 0.05
     rows = []
     n = int(top / step)

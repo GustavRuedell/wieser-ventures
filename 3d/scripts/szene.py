@@ -201,15 +201,24 @@ def read_leaves():
     return {"L": conv[0], "R": conv[1]}
 
 
-def inner_x(poly, z):
-    """X-Position der inneren Wand (zur Mitte hin) auf Hoehe z."""
+def edge_xs(poly, z):
     xs = []
     for (xa, za), (xb, zb) in zip(poly, poly[1:] + poly[:1]):
         if za != zb and min(za, zb) <= z <= max(za, zb):
             xs.append(xa + (z - za) / (zb - za) * (xb - xa))
     if not xs:
         raise ValueError(f"Hoehe {z} liegt ausserhalb des Blatts")
-    return min(xs, key=abs)
+    return xs
+
+
+def inner_x(poly, z):
+    """X-Position der inneren Wand (zur Mitte hin) auf Hoehe z."""
+    return min(edge_xs(poly, z), key=abs)
+
+
+def outer_x(poly, z):
+    """X-Position der aeusseren Wand auf Hoehe z."""
+    return max(edge_xs(poly, z), key=abs)
 
 
 # ------------------------------------------------------------------ Bausteine
@@ -462,6 +471,43 @@ def front_plate(leaves, mat):
     return mesh_object("Eingang-Abschluss", bm, mat)
 
 
+def front_cover(leaves, face_mat, top_mat):
+    """Weisse Platte vorn unter dem Steg, buendig mit der Vorderseite der Blaetter: schliesst den Hohlraum unter dem
+    Steg. Sie ueberdeckt auch die Kantenrundung der Blaetter unter Steghoehe, so wirken Blaetter und Platte wie eine
+    Flaeche. Die Oberseite (Stegfarbe) setzt den Steg bis zur Vorderkante fort."""
+    def edge(side, z):
+        poly = leaves[side]
+        x = inner_x(poly, z)
+        z0, z1 = max(0.0, z - 0.05), min(WALK_Z, z + 0.05)
+        slope = (inner_x(poly, z1) - inner_x(poly, z0)) / (z1 - z0)
+        w = BEVEL * math.sqrt(1.0 + slope * slope) + 0.02      # waagrechte Breite der Rundung
+        w = min(w, 0.5 * abs(outer_x(poly, z) - x))             # nie ueber die Aussenkante hinaus
+        return x - w if side == "L" else x + w
+
+    zs = [WALK_Z * k / 56 for k in range(57)]
+    # unten an der Spitze treffen sich beide Kanten in einem Punkt: dort nur einmal
+    outline = [(edge("L", z), z) for z in zs] + [(edge("R", z), z) for z in reversed(zs[1:])]
+    bm = bmesh.new()
+    # 5 mm vor der Vorderseite der Blaetter: wo die Platte die Blattflaeche ueberlappt, laegen beide sonst in einer
+    # Ebene, verdeckten sich beim Backen gegenseitig und bekaemen dort eine dunkle Naht
+    front = [bm.verts.new((x, -0.005, z)) for x, z in outline]
+    back = [bm.verts.new((x, WALK_Y0, z)) for x, z in outline]
+    bm.faces.new(front)
+    bm.faces.new(list(reversed(back)))
+    for i in range(len(outline)):
+        j = (i + 1) % len(outline)
+        bm.faces.new((front[i], front[j], back[j], back[i]))
+    make_outward(bm)
+    for f in bm.faces:
+        f.material_index = 0 if f.normal.y < -0.9 else 1   # Vorderseite weiss, Rest in Stegfarbe
+    me = bpy.data.meshes.new("Front-Platte")
+    bm.to_mesh(me)
+    bm.free()
+    me.materials.append(face_mat)
+    me.materials.append(top_mat)
+    return link(bpy.data.objects.new("Front-Platte", me))
+
+
 def heaven_light(walk_mat):
     """Himmelslicht am Ende des Gangs, frontal von vorn: eine leuchtende Flaeche hinter der Oeffnung,
     ein starker Strahler in den Gang und Dunst, der das Licht sichtbar macht. Der Steg fuehrt ins Licht."""
@@ -569,6 +615,7 @@ def build_scene(cw):
     ground_mat = material("Boden", cw["ground"], rough=0.25)
     box("Steg", (-width, width), (WALK_Y0, DEPTH), (WALK_Z - 0.5, WALK_Z), mat=walk_mat)
     front_plate(leaves, ground_mat)
+    front_cover(leaves, leaf_mat, walk_mat)
 
     # Nischen: fuenf Projekte, dann "Right now" in Patina-Licht
     cams = dict(CAMERAS)

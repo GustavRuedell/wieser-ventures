@@ -200,7 +200,8 @@ async function start() {
   scene.add(gltf.scene);
 
   // -------------------------------------------------------------- Kamera und Fahrt
-  const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 3000);
+  // Nahgrenze 0,5 m (die Kamera kommt nie naeher an eine Flaeche): genauere Tiefe fuer dicht liegende Flaechen
+  const camera = new THREE.PerspectiveCamera(40, 1, 0.5, 3000);
   const cams = data.cameras;
   const hero = document.querySelector('.station--hero');
   const hint = document.querySelector('.scroll-hint');
@@ -386,8 +387,8 @@ async function start() {
   // Blaettern (Umriss aus dem Logo, siehe export_web.front_gap) und zeigt, was ohne Gang dahinter laege: Der
   // Blickstrahl wird bis zum Boden verlaengert; trifft er ihn, wird genau wie der echte Boden schattiert (gleiches
   // Grundlicht, gleiche Spiegelung), sonst steht dort die Himmelsfarbe. So laeuft der Horizont nahtlos durch.
-  // Beim Anflug blendet die Maske oberhalb des Stegs aus: aus dem flachen Zeichen wird ein Raum. Unterhalb des
-  // Stegs bleibt sie als Platte stehen und verdeckt den Hohlraum darunter: der Steg liegt wie eine Bruecke im V.
+  // Beim Anflug blendet die Maske aus: aus dem flachen Zeichen wird ein Raum. Den Hohlraum unter dem Steg schliesst
+  // eine weisse Platte im Modell, buendig mit den Blaettern (die Maske liegt deshalb knapp vor der Vorderkante).
   const makeGapMesh = (rows) => {
     const { depth } = data.frontGap;
     const pos = [];
@@ -446,10 +447,7 @@ async function start() {
     scene.add(mesh);
     return mesh;
   };
-  const stegUnten = data.walkHeight - 0.5; // Unterkante des Stegs
-  const split = data.frontGap.rows.findIndex(([y]) => y >= stegUnten);
-  makeGapMesh(data.frontGap.rows.slice(0, split + 1)); // Platte unter dem Steg, bleibt immer
-  gapMesh = makeGapMesh(data.frontGap.rows.slice(split));
+  gapMesh = makeGapMesh(data.frontGap.rows);
 
   // -------------------------------------------------------------- Scrollen und Zeichnen (nur bei Bewegung)
   let target = 0;

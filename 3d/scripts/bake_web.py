@@ -203,6 +203,13 @@ def prepare():
         steg.append(part_of(src, f"{name}-teil", lambda f: f.normal.z > -0.5))
         bpy.data.objects.remove(src, do_unlink=True)
 
+    # Weisse Platte vorn unter dem Steg: die Vorderseite backt mit der Huelle (gleiche Lichtkarte wie die Vorderseite
+    # der Blaetter, keine sichtbare Naht), die Oberseite mit dem Steg (er reicht so bis zur Vorderkante)
+    plate = bpy.data.objects["Front-Platte"]
+    huelle.append(part_of(plate, "Platte-vorn", lambda f: f.normal.y < -0.9))
+    steg.append(part_of(plate, "Platte-oben", lambda f: f.normal.y >= -0.9))
+    bpy.data.objects.remove(plate, do_unlink=True)
+
     near, _far = split_ground()
     objs = {
         "gang": join(gang, "gang"),
@@ -383,8 +390,15 @@ def export(quality, use_denoise, only=None, textures_only=False):
     import numpy as np
     os.makedirs(TEX_DIR, exist_ok=True)
     baked = {}
+    if only:
+        # nur einzelne Karten neu: die uebrigen Angaben aus den bisherigen Szenendaten uebernehmen
+        try:
+            with open(os.path.join(WEB_DIR, "szene.json"), encoding="utf-8") as fh:
+                baked = json.load(fh).get("baked", {})
+        except FileNotFoundError:
+            pass
     for target, cfg in TARGETS.items():
-        entry = {"rough": cfg["rough"]}
+        entry = dict(baked.get(target, {}), rough=cfg["rough"])
         for layer in cfg["samples"]:
             if only and f"{target}-{layer}" not in only:
                 continue
