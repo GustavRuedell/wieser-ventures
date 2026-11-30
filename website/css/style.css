@@ -103,7 +103,7 @@ body {
 /* Scrollweg: wird in main.js aus PACE gesetzt (Anflug, Galeriegang, Schluss); hier nur der passende Ausgangswert */
 .journey {
   position: relative;
-  height: 1084vh;
+  height: 1177vh;
 }
 
 .station,
@@ -174,6 +174,62 @@ h1 {
   0% { transform: scaleY(0); opacity: 1; }
   70% { transform: scaleY(1); opacity: 1; }
   100% { transform: scaleY(1); opacity: 0; }
+}
+
+/* Schilder an den Nischen: blenden neben der Nische ein, solange sie im Blick steht (Lage setzt main.js) */
+.niche-label {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: min(23rem, calc(100vw - 2 * var(--gutter)));
+  padding: 14px 16px; /* immer da, damit die Groesse gleich bleibt, wenn der helle Grund dazukommt */
+  border-radius: 6px;
+  opacity: 0;
+  pointer-events: none;
+  will-change: opacity, transform;
+}
+
+.niche-label.is-on {
+  pointer-events: auto;
+}
+
+.niche-label__index {
+  margin: 0 0 12px;
+  font-size: 12px;
+  letter-spacing: 0.24em;
+}
+
+.niche-label h2 {
+  margin: 0 0 12px;
+  font-size: clamp(26px, min(2.3vw, 4.2vh), 36px);
+  font-weight: 400;
+  line-height: 1.08;
+  letter-spacing: -0.01em;
+}
+
+/* Pfeil als Zeichnung: Jost hat kein Pfeilzeichen, die Ersatzschrift passte nicht dazu */
+.niche-label .arrow {
+  width: 0.8em;
+  height: 0.43em;
+  margin: 0 0.04em;
+  vertical-align: 0.12em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  overflow: visible;
+}
+
+.niche-label h2 + p {
+  margin: 0;
+  font-size: clamp(15px, min(1.1vw, 2.1vh), 17px);
+  line-height: 1.55;
+}
+
+/* Unter der Nische (schmale Fenster) laeuft der Text ueber Lichtlinie und Steg: dort als helles Schild */
+.niche-label.is-card {
+  background: rgba(255, 255, 255, 0.88);
 }
 
 .station--end {

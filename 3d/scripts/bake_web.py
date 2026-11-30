@@ -60,7 +60,7 @@ TARGETS = {
     "boden": {"size": 2048, "rough": 0.25, "samples": {"a": 64}},
 }
 # Lange Flaechen in Stuecke teilen, damit die UV-Inseln sich gut packen lassen (zwischen den Nischen)
-Y_CUTS = (27.0, 55.0, 83.0, 120.0)
+Y_CUTS = (28.0, 44.0, 60.0, 83.0, 120.0)
 # Gebackener Boden rund ums Zeichen (x halbe Breite, y von..bis); weiter draussen ist das Licht gleichmaessig
 GROUND_NEAR = (130.0, -230.0, 230.0)
 BAKE_MARGIN = 16         # Bildpunkte, um die jede Insel nach aussen erweitert wird (keine dunklen Naehte)

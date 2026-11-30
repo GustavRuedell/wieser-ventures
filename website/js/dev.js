@@ -6,6 +6,52 @@ const STATIONS = [
   0.45, 0.52, 0.6, 0.68, 0.75, 0.8, 0.85, 0.9, 0.93, 0.95, 0.97, 1,
 ];
 
+// Sichtbare Nischen-Schilder (HTML) in den Kontaktbogen uebertragen: gleiche Lage, Schrift und Farbe, damit man
+// Lesbarkeit und Platz auch ohne sichtbares Browserfenster pruefen kann.
+function drawLabels(g, x0, y0, scale) {
+  for (const el of document.querySelectorAll('.niche-label')) {
+    const op = Number(el.style.opacity || 0);
+    if (op < 0.01) continue;
+    const m = /translate3d\(([-\d.]+)px, ([-\d.]+)px/.exec(el.style.transform);
+    if (!m) continue;
+    const cs = getComputedStyle(el);
+    const pad = parseFloat(cs.paddingLeft);
+    const left = x0 + (Number(m[1]) + pad) * scale;
+    let y = y0 + (Number(m[2]) + parseFloat(cs.paddingTop)) * scale;
+    const width = (el.clientWidth - 2 * pad) * scale;
+    g.save();
+    g.globalAlpha = op;
+    if (el.classList.contains('is-card')) {
+      g.fillStyle = cs.backgroundColor;
+      g.fillRect(x0 + Number(m[1]) * scale, y0 + Number(m[2]) * scale, el.offsetWidth * scale, el.offsetHeight * scale);
+    }
+    for (const child of el.children) {
+      const s = getComputedStyle(child);
+      const size = parseFloat(s.fontSize) * scale;
+      const lh = (parseFloat(s.lineHeight) || parseFloat(s.fontSize) * 1.2) * scale;
+      g.font = `${s.fontWeight} ${size}px Jost, sans-serif`;
+      g.fillStyle = s.color;
+      g.textBaseline = 'top';
+      let line = '';
+      const lines = [];
+      for (const word of child.textContent.trim().split(/\s+/)) {
+        const test = line ? `${line} ${word}` : word;
+        if (g.measureText(test).width > width && line) {
+          lines.push(line);
+          line = word;
+        } else line = test;
+      }
+      lines.push(line);
+      for (const ln of lines) {
+        g.fillText(ln, left, y + (lh - size) / 2);
+        y += lh;
+      }
+      y += parseFloat(s.marginBottom) * scale;
+    }
+    g.restore();
+  }
+}
+
 // Eintraege sind Fortschrittswerte oder { t, label, set, view } - set(look) darf Werte fuer dieses Bild
 // aendern, view ist der Name einer Blender-Kamera (Bild aus genau dieser Position, zum Vergleich).
 export function install(app) {
@@ -27,6 +73,7 @@ export function install(app) {
       const x = (i % cols) * cellW;
       const y = Math.floor(i / cols) * cellH;
       g.drawImage(src, x, y, cellW, cellH); // gleich nach dem Zeichnen, solange das Bild noch im Puffer liegt
+      drawLabels(g, x, y, cellW / innerWidth);
       const veil = Number(app.veil.style.opacity || 0);
       if (veil > 0) {
         g.globalAlpha = veil;
@@ -52,5 +99,9 @@ export function install(app) {
     app.render();
   }
 
-  window.wv = { ...app, sheet, at };
+  // Alle Nischen an ihrer Verweil-Stelle, z. B. await wv.niches('nischen-desktop')
+  const nicheSheet = (name, cols = 4, cellW = 420) =>
+    sheet(name, app.niches.map((n, k) => ({ t: app.nicheTime(k), label: `Nische ${k + 1}` })), cols, cellW);
+
+  window.wv = { ...app, sheet, at, nicheSheet };
 }

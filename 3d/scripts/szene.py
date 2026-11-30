@@ -57,10 +57,12 @@ WALK_Y0 = 0.5         # Steg beginnt knapp hinter der Front
 BAND_Y0 = 2.0         # Galerieband beginnt hinter 2 m starker Kante, damit die Logo-Form vorn intakt bleibt
 BAND_H = 3.6          # Hoehe der senkrechten Galeriewand ueber dem Steg
 NICHE_W, NICHE_H, NICHE_D, NICHE_Z = 2.0, 2.2, 1.0, 0.7   # Nische: Breite, Hoehe, Tiefe, Unterkante ueber Steg
-# Nischen vor der Schlussstrecke ins Licht (ab y = 66 keine Nischen mehr): beim Vorbeigehen dreht sich die Kamera
-# zu jeder Nische, das Ende bleibt ein ungestoerter Gang ins Licht. Abstaende meiden die Backschnitte (27, 55, 83).
-PROJECTS = [(16.0, "L", False), (25.0, "R", True), (34.0, "L", False), (43.0, "R", False), (52.0, "L", False)]
-RIGHT_NOW = (63.0, "R")  # letzte Nische "Right now"
+# Sieben Nischen (sechs Schritte aus Gregors freigegebenen Texten plus "Right now"), alle vor der Schlussstrecke
+# ins Licht (ab y = 66 keine Nischen mehr): beim Vorbeigehen dreht sich die Kamera zu jeder Nische, das Ende bleibt
+# ein ungestoerter Gang ins Licht. Abstand 8 m; die Backschnitte in bake_web.py (Y_CUTS) liegen zwischen den Nischen.
+PROJECTS = [(16.0, "L", False), (24.0, "R", False), (32.0, "L", False), (40.0, "R", False), (48.0, "L", False),
+            (56.0, "R", False)]
+RIGHT_NOW = (64.0, "L")  # letzte Nische "Right now"
 
 # ------------------------------------------------------------------ Himmelslicht am Ende
 LIGHT_WALL_Y = DEPTH + 40.0   # leuchtende Flaeche hinter dem Ende des Gangs
@@ -622,7 +624,9 @@ def build_scene(cw):
     # Nischen: fuenf Projekte, dann "Right now" in Patina-Licht
     cams = dict(CAMERAS)
     for i, (yc, side, hot) in enumerate(PROJECTS, start=1):
-        target = niche(i, yc, side, xb[side], cuts[side], panel_mat, 180 if hot else 60, WARM)
+        # alle Projekt-Nischen gleich hell: in jede kommt ein Bild (die hervorgehobene Nische mit 180 W war
+        # oben ueberbelichtet und strahlte aus der Nische heraus)
+        target = niche(i, yc, side, xb[side], cuts[side], panel_mat, 60, WARM)
         if hot:
             s = 1.0 if side == "R" else -1.0
             cams["N2-nah"] = ((-s * (xb[side] - 1.4), yc - 6.5, EYE - 0.05), target, 30)

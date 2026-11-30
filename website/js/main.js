@@ -18,6 +18,13 @@ const overlays = [...document.querySelectorAll('[data-in]')].map((el) => ({
   from: Number(el.dataset.in),
   to: Number(el.dataset.out),
 }));
+// Schilder der Nischen (Text neben der Nische) mit ihrem Foto; k = Nummer der Nische ab 0
+const labels = [...document.querySelectorAll('.niche-label')].map((el) => ({
+  el,
+  k: Number(el.dataset.niche) - 1,
+  w: 0,
+  h: 0,
+}));
 
 const clamp = THREE.MathUtils.clamp;
 const smoothstep = (a, b, x) => {
@@ -33,8 +40,8 @@ const lerp = THREE.MathUtils.lerp;
 const PACE = [
   [0, 0],
   [0.38, 198], // im Gang
-  [0.8, 758], // nach der letzten Nische, das Licht beginnt
-  [1, 984],
+  [0.8, 851], // nach der letzten der sieben Nischen, das Licht beginnt
+  [1, 1077],
 ];
 const PACE_TOTAL = PACE[PACE.length - 1][1];
 const storyTime = (s) => {
@@ -64,6 +71,7 @@ const GALLERY = {
   turnOut: [-0.2, -3], // zurueck zum Licht zwischen 0,2 m und 3 m danach (sonst lange Blick auf leere Wand)
   shift: 0.5,
   hfov: 60,
+  portraitDrop: 0.8, // Hochformat: Blick 0,8 m unter die Nischenmitte, die Nische rueckt nach oben, darunter steht der Text
 };
 
 // ---------------------------------------------------------------- Lichtdramaturgie
@@ -92,7 +100,9 @@ const LOOK = {
 // Lichtlinien; Lichtkarte b = Strahler am Ende, mit dem Scrollen eingeblendet. Die Karten sind in 8 Bit
 // verpackt (durch scale geteilt, sRGB-Kurve); die Grafikkarte entpackt sRGB, scale stellt die Helligkeit her.
 // Grundfarbe schwarz: Echtzeit-Licht fuegt nur noch Glanz hinzu, kein zweites Mal diffuses Licht.
-function bakedMaterial(texA, scaleA, layerB, roughness, heavenGain, spotGloss) {
+// photo { tex, gain }: Bildflaeche mit Foto (zweiter UV-Satz). Die Lichtkarte enthaelt Licht mal Grundfarbe der
+// grauen Flaeche; mal gain (= 1 / Grundfarbe) und mal Foto steht das Foto im selben gebackenen Licht.
+function bakedMaterial(texA, scaleA, layerB, roughness, heavenGain, spotGloss, photo) {
   const m = new THREE.MeshStandardMaterial({
     color: 0x000000,
     metalness: 0,
@@ -100,6 +110,7 @@ function bakedMaterial(texA, scaleA, layerB, roughness, heavenGain, spotGloss) {
     emissive: 0xffffff,
     emissiveIntensity: scaleA,
     emissiveMap: texA,
+    map: photo ? photo.tex : null,
   });
   m.onBeforeCompile = (shader) => {
     if (layerB) {
@@ -113,9 +124,19 @@ function bakedMaterial(texA, scaleA, layerB, roughness, heavenGain, spotGloss) {
           '#include <emissivemap_fragment>\n\ttotalEmissiveRadiance += texture2D( heavenMap, vEmissiveMapUv ).rgb * heavenScale * heavenGain;',
         );
     }
+    if (photo) {
+      // nach beiden Lichtkarten (a und b), vor der Lichtberechnung
+      shader.uniforms.photoGain = photo.gain;
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform float photoGain;')
+        .replace(
+          '#include <lights_physical_fragment>',
+          '\ttotalEmissiveRadiance *= texture2D( map, vMapUv ).rgb * photoGain;\n#include <lights_physical_fragment>',
+        );
+    }
     if (!spotGloss) ignoreDirectLight(shader);
   };
-  m.customProgramCacheKey = () => `gebacken-${layerB ? 'b' : 'a'}-${spotGloss ? 'glanz' : 'ohne'}`;
+  m.customProgramCacheKey = () => `gebacken-${layerB ? 'b' : 'a'}-${spotGloss ? 'glanz' : 'ohne'}${photo ? '-foto' : ''}`;
   return m;
 }
 
@@ -218,8 +239,10 @@ async function start() {
       inCorridor.has(name),
     );
   }
+  const panels = []; // Bildflaechen der Nischen: eigenes Material im Modell
   gltf.scene.traverse((o) => {
     if (!o.isMesh) return;
+    if (o.material?.name?.startsWith('Bildflaeche')) panels.push(o);
     for (let n = o; n; n = n.parent) {
       if (bakedMats[n.name]) {
         o.material = bakedMats[n.name];
@@ -227,6 +250,95 @@ async function start() {
       }
     }
   });
+
+  // -------------------------------------------------------------- Fotos in den Nischen
+  // Jede Bildtafel zeigt ihr Foto (aus dem Schild der Nische, data-photo) im gebackenen Nischenlicht: oben unter der
+  // Lampe heller, unten weicher. Die Grundfarbe der grauen Tafel beim Backen ist 0.75 (szene.py, "Bildflaeche").
+  // Die Fotos laden erst nach dem Startbild; bis dahin bleibt die Tafel grau wie vorher.
+  const photoGain = { value: 1 / 0.75 };
+  const photoMats = [];
+  const blank = new THREE.DataTexture(new Uint8Array([225, 225, 223, 255]), 1, 1);
+  blank.colorSpace = THREE.SRGBColorSpace;
+  blank.channel = 1;
+  blank.needsUpdate = true;
+  const nb = data.baked.nischen;
+  const photoMat = (k) => {
+    photoMats[k] ??= bakedMaterial(
+      textures[nb.a.file],
+      nb.a.scale,
+      nb.b && { tex: textures[nb.b.file], scale: nb.b.scale },
+      Math.max(nb.rough, 0.6), // Fotoabzug: matt
+      heavenGain,
+      true,
+      { tex: blank, gain: photoGain },
+    );
+    return photoMats[k];
+  };
+  // Die Vorderseiten der Tafeln (zum Gang hin) bekommen je Nische eigene Foto-UVs und ein eigenes Material;
+  // Kanten und Rueckseite behalten das gebackene Grau.
+  function setupPanels(mesh) {
+    const geo = mesh.geometry;
+    const pos = geo.getAttribute('position');
+    const nor = geo.getAttribute('normal');
+    const index = geo.index ? geo.index.array : Array.from({ length: pos.count }, (_, i) => i);
+    mesh.updateWorldMatrix(true, false);
+    const normalMatrix = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
+    const world = (i, v) => v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+    const a = new THREE.Vector3();
+    const b = new THREE.Vector3();
+    const c = new THREE.Vector3();
+    const n = new THREE.Vector3();
+    const front = data.niches.map(() => []);
+    const rest = [];
+    for (let t = 0; t < index.length; t += 3) {
+      const tri = [index[t], index[t + 1], index[t + 2]];
+      world(tri[0], a);
+      world(tri[1], b);
+      world(tri[2], c);
+      const cx = (a.x + b.x + c.x) / 3;
+      const cz = (a.z + b.z + c.z) / 3;
+      n.fromBufferAttribute(nor, tri[0]).applyMatrix3(normalMatrix).normalize();
+      let k = -1;
+      let best = 1.5;
+      data.niches.forEach((ni, j) => {
+        const d = Math.abs(ni.center[2] - cz);
+        if (Math.sign(ni.center[0]) === Math.sign(cx) && d < best) {
+          best = d;
+          k = j;
+        }
+      });
+      if (k >= 0 && n.x * Math.sign(cx) < -0.9) front[k].push(...tri);
+      else rest.push(...tri);
+    }
+    const uv1 = new Float32Array(pos.count * 2);
+    front.forEach((list, k) => {
+      if (!list.length) return;
+      const box = new THREE.Box3();
+      for (const i of list) box.expandByPoint(world(i, a));
+      const side = Math.sign(data.niches[k].center[0]);
+      for (const i of list) {
+        world(i, a);
+        const u = (a.z - box.min.z) / (box.max.z - box.min.z);
+        uv1[i * 2] = side > 0 ? u : 1 - u; // von vorn gesehen von links nach rechts
+        uv1[i * 2 + 1] = (a.y - box.min.y) / (box.max.y - box.min.y);
+      }
+    });
+    geo.setAttribute('uv1', new THREE.BufferAttribute(uv1, 2));
+    geo.setIndex([...front.flat(), ...rest]);
+    geo.clearGroups();
+    const mats = [];
+    let start = 0;
+    front.forEach((list, k) => {
+      if (!list.length) return;
+      geo.addGroup(start, list.length, mats.length);
+      mats.push(photoMat(k));
+      start += list.length;
+    });
+    geo.addGroup(start, rest.length, mats.length);
+    mats.push(mesh.material);
+    mesh.material = mats;
+  }
+  panels.forEach(setupPanels);
   scene.add(gltf.scene);
 
   // -------------------------------------------------------------- Kamera und Fahrt
@@ -270,9 +382,10 @@ async function start() {
   let posCurve;
   let lookCurve;
   let vmax = 72;
+  let portrait = 0; // 0 = Querformat, 1 = Hochformat
   function buildPath() {
     const aspect = camera.aspect;
-    const portrait = smoothstep(1.2, 0.6, aspect);
+    portrait = smoothstep(1.2, 0.6, aspect);
     const textBottom = hero.getBoundingClientRect().bottom / innerHeight;
     const hintTop = getComputedStyle(hint).display === 'none' ? 1 : hint.getBoundingClientRect().top / innerHeight;
     const bottom = Math.min(hintTop - 0.03, 0.94); // ueber dem Scroll-Hinweis
@@ -329,27 +442,42 @@ async function start() {
     const f = clamp((u - ts[lo]) / Math.max(ts[hi] - ts[lo], 1e-9), 0, 1);
     return lerp(zs[lo], zs[hi], f);
   }
+  // Erzaehlzeit, zu der die Kamera an Nische k verweilt (fuer Pruefbilder: wv.at(wv.nicheTime(0)))
+  function nicheTime(k) {
+    const z = gallery[k].z + GALLERY.dwellAt;
+    let lo = 0;
+    let hi = 1;
+    for (let i = 0; i < 40; i++) {
+      const mid = (lo + hi) / 2;
+      if (walkZ(mid) > z) lo = mid;
+      else hi = mid;
+    }
+    return GALLERY.from + ((lo + hi) / 2) * (GALLERY.to - GALLERY.from);
+  }
   const fwd = new THREE.Vector3();
   const toNiche = new THREE.Vector3();
   const lookAt = new THREE.Vector3();
+  const focus = { k: -1, h: 0 }; // welcher Nische die Kamera zugewandt ist und wie weit (fuer die Schilder)
   function galleryCamera(t) {
     const u = (t - GALLERY.from) / (GALLERY.to - GALLERY.from);
     const z = walkZ(u);
     let niche = null;
     let h = 0; // 0 = geradeaus, 1 = ganz zur Nische gedreht
-    for (const n of gallery) {
+    gallery.forEach((n, j) => {
       const d = z - n.z; // Meter vor der Nische (positiv) bzw. danach (negativ)
       const k =
         smoothstep(GALLERY.turnIn[0], GALLERY.turnIn[1], d) * (1 - smoothstep(GALLERY.turnOut[0], GALLERY.turnOut[1], d));
       if (k > h) {
         h = k;
         niche = n;
+        focus.k = j;
       }
-    }
+    });
+    focus.h = h;
     camera.position.set(niche ? -Math.sign(niche.x) * GALLERY.shift * h : 0, data.eyeHeight, z);
     fwd.copy(galleryFwd[0]).lerp(galleryFwd[1], u).normalize();
     if (niche) {
-      toNiche.set(niche.x, niche.y, niche.z).sub(camera.position).normalize();
+      toNiche.set(niche.x, niche.y - GALLERY.portraitDrop * portrait, niche.z).sub(camera.position).normalize();
       fwd.lerp(toNiche, h).normalize();
     }
     camera.lookAt(lookAt.copy(camera.position).add(fwd));
@@ -412,6 +540,8 @@ async function start() {
   let gapMesh = null; // Maske fuer das Startbild, entsteht nach den Spiegelungen (siehe unten)
   // view: feste Kamera {position, target, hfov} statt der Fahrt (zum Vergleich mit den Blender-Renders)
   function update(t, view) {
+    focus.k = -1;
+    focus.h = 0;
     if (view) {
       camera.position.copy(v3(view.position));
       camera.lookAt(v3(view.target));
@@ -458,13 +588,79 @@ async function start() {
       o.el.style.transform = reduceMotion.matches ? '' : `translateY(${((1 - a) * 14).toFixed(1)}px)`;
       o.el.classList.toggle('is-on', a > 0.5);
     }
+    placeLabels();
+  }
+
+  // -------------------------------------------------------------- Schilder an den Nischen
+  // Steht eine Nische im Blick, blendet ihr Text daneben ein wie ein Schild im Museum: rechts neben der Oeffnung,
+  // wenn dort Platz ist, sonst darunter; reicht auch das nicht (flaches Fenster), liegt es mit hellem Grund ueber
+  // dem unteren Rand der Nische. Die Lage folgt der Nische im Bild.
+  const NICHE_SIZE = [2.0, 2.2]; // Breite und Hoehe der Oeffnung wie NICHE_W, NICHE_H in szene.py
+  const corner = new THREE.Vector3();
+  const labelEdge = () => clamp(innerWidth * 0.025, 16, 40); // Abstand zum Bildrand
+  const labelGap = () => clamp(innerWidth * 0.02, 16, 40); // Abstand zur Nische
+  // Art und Breite je Schild einmal pro Fenstergroesse festlegen, an der Stelle, an der die Kamera vor der Nische
+  // verweilt: So bricht der Text beim Vorbeigehen nicht neu um. Daneben (auf der Wand), wenn dort mindestens
+  // 14rem Platz sind; sonst darunter als helles Schild, weil der Text dort ueber Lichtlinie und Steg laeuft.
+  function layoutLabels() {
+    const minSide = 14 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+    for (const l of labels) {
+      l.el.style.width = '';
+      placeCamera(nicheTime(l.k));
+      camera.updateMatrixWorld();
+      const r = nicheRect(data.niches[l.k]);
+      const room = innerWidth - r.right - labelGap() - labelEdge();
+      l.side = room >= minSide;
+      if (l.side && room < l.el.offsetWidth) l.el.style.width = `${Math.floor(room)}px`;
+      l.el.classList.toggle('is-card', !l.side);
+      l.w = l.el.offsetWidth;
+      l.h = l.el.offsetHeight;
+    }
+  }
+  function nicheRect(n) {
+    const [x, y, z] = n.opening;
+    const r = { left: Infinity, right: -Infinity, top: Infinity, bottom: -Infinity };
+    for (const dz of [-0.5, 0.5]) {
+      for (const dy of [-0.5, 0.5]) {
+        corner.set(x, y + dy * NICHE_SIZE[1], z + dz * NICHE_SIZE[0]).project(camera);
+        const sx = ((corner.x + 1) / 2) * innerWidth;
+        const sy = ((1 - corner.y) / 2) * innerHeight;
+        r.left = Math.min(r.left, sx);
+        r.right = Math.max(r.right, sx);
+        r.top = Math.min(r.top, sy);
+        r.bottom = Math.max(r.bottom, sy);
+      }
+    }
+    return r;
+  }
+  function placeLabels() {
+    const edge = labelEdge();
+    const gap = labelGap();
+    for (const l of labels) {
+      const a = l.k === focus.k ? smoothstep(0.55, 0.95, focus.h) : 0;
+      l.el.style.opacity = a.toFixed(3);
+      l.el.classList.toggle('is-on', a > 0.5);
+      if (a <= 0) continue;
+      const r = nicheRect(data.niches[l.k]);
+      let x;
+      let y;
+      if (l.side) {
+        x = r.right + gap; // haengt an der Nische, auch wenn sie noch halb ausserhalb des Bildes ist
+        y = clamp((r.top + r.bottom) / 2 - l.h / 2, edge, innerHeight - edge - l.h);
+      } else {
+        x = clamp((r.left + r.right) / 2 - l.w / 2, edge, innerWidth - edge - l.w);
+        y = Math.min(r.bottom + gap, innerHeight - edge - l.h); // reicht der Platz nicht, ueber dem Nischenrand
+      }
+      const lift = reduceMotion.matches ? 0 : (1 - a) * 12;
+      l.el.style.transform = `translate3d(${x.toFixed(1)}px, ${(y + lift).toFixed(1)}px, 0)`;
+    }
   }
 
   // -------------------------------------------------------------- Spiegelungen
   // Die Szene wird einmal rundum aufgenommen und weichgezeichnet (PMREM): im Gang mit der hellen Oeffnung,
   // vor dem Zeichen mit Himmel, Boden und Blaettern. Darin glaenzen Steg, Waende und Boden wie in Blender
   // (gebacken wird nur das diffuse Licht, Glanz haengt vom Blickwinkel ab).
-  const glossInside = [bakedMats.steg, bakedMats.gang, bakedMats.nischen].filter(Boolean);
+  const glossInside = [bakedMats.steg, bakedMats.gang, bakedMats.nischen, ...photoMats].filter(Boolean);
   const pmrem = new THREE.PMREMGenerator(renderer);
   const capture = (t, position) => {
     update(t, data.cameras['A1-zeichen']); // nur der Lichtzustand zaehlt, die Fahrt ist noch nicht aufgebaut
@@ -473,7 +669,7 @@ async function start() {
   const envInside = capture(0.5, new THREE.Vector3(0, data.eyeHeight, -50));
   const envOutside = capture(0, new THREE.Vector3(0, 12, 80));
   pmrem.dispose();
-  for (const m of Object.values(bakedMats)) {
+  for (const m of [...Object.values(bakedMats), ...photoMats].filter(Boolean)) {
     m.envMap = glossInside.includes(m) ? envInside : envOutside;
     m.needsUpdate = true;
   }
@@ -582,6 +778,7 @@ async function start() {
     composer.setSize(w, h);
     camera.aspect = w / h;
     buildPath();
+    layoutLabels();
     update(storyTime(shown));
     composer.render();
   }
@@ -597,6 +794,19 @@ async function start() {
   shown = target;
   resize();
   loader.classList.add('is-done');
+
+  // Fotos der Nischen nach dem Startbild laden (gebraucht erst im Gang); steht die Seite still, neu zeichnen
+  for (const l of labels) {
+    const mat = photoMats[l.k];
+    if (!mat || !l.el.dataset.photo) continue;
+    texLoader.loadAsync(l.el.dataset.photo).then((tex) => {
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.channel = 1; // Foto-UVs der Tafel
+      tex.anisotropy = anisotropy;
+      mat.map = tex;
+      if (!raf) composer.render();
+    });
+  }
 
   // Feinschliff: mit ?dev laesst sich jede Stelle der Fahrt direkt ansteuern und als Kontaktbogen speichern
   if (new URLSearchParams(location.search).has('dev')) {
@@ -623,6 +833,9 @@ async function start() {
       camera,
       gltf,
       gapMesh,
+      nicheTime,
+      photoGain,
+      photoMats,
     });
   }
 }
