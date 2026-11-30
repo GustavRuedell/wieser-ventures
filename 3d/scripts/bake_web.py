@@ -264,6 +264,13 @@ def set_layer(layer):
 def bake(target, layer, samples, size):
     setup_cycles(samples)
     set_layer(layer)
+    if target == "boden":
+        # Kein Schatten des Zeichens auf dem Boden (Wunsch des Users): fuer die Bodenkarte ist das Zeichen samt Steg
+        # unsichtbar - kein Schatten, keine Abdunklung durch verdeckten Himmel. Im Gang bleiben alle Schatten.
+        for name in ("gang", "nischen", "huelle", "steg", "Lichtband-L", "Lichtband-R"):
+            other = bpy.data.objects.get(name)
+            if other:
+                other.hide_render = True
     ob = bpy.data.objects[target]
     img = bpy.data.images.new(f"{target}-{layer}", size, size, alpha=False, float_buffer=True)
     # Als Daten markieren: sonst kodiert Blender 5.3 das lineare Licht beim Speichern als EXR in sRGB um
