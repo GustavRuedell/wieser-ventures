@@ -57,8 +57,10 @@ WALK_Y0 = 0.5         # Steg beginnt knapp hinter der Front
 BAND_Y0 = 2.0         # Galerieband beginnt hinter 2 m starker Kante, damit die Logo-Form vorn intakt bleibt
 BAND_H = 3.6          # Hoehe der senkrechten Galeriewand ueber dem Steg
 NICHE_W, NICHE_H, NICHE_D, NICHE_Z = 2.0, 2.2, 1.0, 0.7   # Nische: Breite, Hoehe, Tiefe, Unterkante ueber Steg
-PROJECTS = [(20.0, "L", False), (34.0, "R", True), (48.0, "L", False), (62.0, "R", False), (76.0, "L", False)]
-RIGHT_NOW = (90.0, "R")  # letzte Nische "Right now"
+# Nischen vor der Schlussstrecke ins Licht (ab y = 66 keine Nischen mehr): beim Vorbeigehen dreht sich die Kamera
+# zu jeder Nische, das Ende bleibt ein ungestoerter Gang ins Licht. Abstaende meiden die Backschnitte (27, 55, 83).
+PROJECTS = [(16.0, "L", False), (25.0, "R", True), (34.0, "L", False), (43.0, "R", False), (52.0, "L", False)]
+RIGHT_NOW = (63.0, "R")  # letzte Nische "Right now"
 
 # ------------------------------------------------------------------ Himmelslicht am Ende
 LIGHT_WALL_Y = DEPTH + 40.0   # leuchtende Flaeche hinter dem Ende des Gangs

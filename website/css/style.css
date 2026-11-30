@@ -100,10 +100,10 @@ body {
 .is-bright .brand .brand-dark { opacity: 1; }
 
 /* Die Strecke, die gescrollt wird; Texte liegen fest darueber */
-/* Scrollweg: Anflug gut zwei Bildschirmhoehen, danach Gang und Licht im bisherigen Tempo (siehe PACE in main.js) */
+/* Scrollweg: wird in main.js aus PACE gesetzt (Anflug, Galeriegang, Schluss); hier nur der passende Ausgangswert */
 .journey {
   position: relative;
-  height: 1000vh;
+  height: 1084vh;
 }
 
 .station,

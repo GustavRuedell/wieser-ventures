@@ -28,13 +28,43 @@ const v3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
 const lerp = THREE.MathUtils.lerp;
 
 // ---------------------------------------------------------------- Tempo
-// Alle Stationen sind in Erzaehlzeit t (0..1) angegeben. Der Anflug vom Zeichen bis in den Gang (t bis 0.38)
-// braucht nur den ersten Teil des Scrollwegs (gut zwei Bildschirmhoehen), danach geht es im bisherigen Tempo weiter.
-const PACE = { story: 0.38, scroll: 0.22 };
-const storyTime = (s) =>
-  s <= PACE.scroll
-    ? (s / PACE.scroll) * PACE.story
-    : PACE.story + ((s - PACE.scroll) / (1 - PACE.scroll)) * (1 - PACE.story);
+// Alle Stationen sind in Erzaehlzeit t (0..1) angegeben. PACE legt fest, wie viel Scrollweg (in Bildschirmhoehen,
+// vh) bis zu welcher Erzaehlzeit vergeht: Anflug bis in den Gang knapp 2, Galeriegang mit sechs Nischen, Schluss ins Licht.
+const PACE = [
+  [0, 0],
+  [0.38, 198], // im Gang
+  [0.8, 758], // nach der letzten Nische, das Licht beginnt
+  [1, 984],
+];
+const PACE_TOTAL = PACE[PACE.length - 1][1];
+const storyTime = (s) => {
+  const v = clamp(s, 0, 1) * PACE_TOTAL;
+  for (let i = 1; i < PACE.length; i++) {
+    const [t0, v0] = PACE[i - 1];
+    const [t1, v1] = PACE[i];
+    if (v <= v1) return t0 + ((t1 - t0) * (v - v0)) / (v1 - v0);
+  }
+  return 1;
+};
+document.querySelector('.journey').style.height = `${PACE_TOTAL + 100}vh`;
+
+// ---------------------------------------------------------------- Galeriegang
+// Zwischen from und to geht die Kamera den Steg entlang wie ein Besucher: Vor jeder Nische wird sie langsamer
+// (dwell), dreht sich so, dass die Nische mittig im Bild steht, rueckt dabei etwas zur Gegenwand (shift) und
+// zoomt leicht heran (hfov), dann dreht sie sich wieder Richtung Licht. Abstaende in Metern vor/nach der Nische.
+const GALLERY = {
+  from: 0.38,
+  to: 0.8,
+  z0: -8, // Position am Anfang (wie Station N1-gang)
+  z1: -70, // Position am Ende (Beginn der Schlussstrecke)
+  dwell: 2.6, // wie viel laenger die Kamera an einer Nische verweilt
+  dwellAt: 0.6, // verweilt kurz vor der Nische
+  dwellWidth: 1.8,
+  turnIn: [5, 1.6], // Drehung zur Nische zwischen 5 m und 1,6 m davor
+  turnOut: [-0.2, -3], // zurueck zum Licht zwischen 0,2 m und 3 m danach (sonst lange Blick auf leere Wand)
+  shift: 0.5,
+  hfov: 60,
+};
 
 // ---------------------------------------------------------------- Lichtdramaturgie
 // Das Himmelslicht taucht auf, sobald man ins V fliegt, bleibt im Gang eine ruhige, klare Oeffnung
@@ -255,13 +285,75 @@ async function start() {
       { t: 0.17, pos: cams['A2-anflug'].position, look: [0, 12.5 + up, -40], hfov: 62 },
       { t: 0.25, pos: [0, 9.4, 15], look: [0, 9.6 + up, -40], hfov: 66 },
       { t: 0.31, pos: [0, 8.7, 2], look: [0, 9.8 + up, -60], hfov: 70 },
-      { t: 0.38, pos: cams['N1-gang'].position, look: [0, 10.2 + up, -70], hfov: 74 },
-      { t: 0.8, pos: cams['E1-ende'].position, look: [0, 11.7 + up * 2, -200], hfov: 74 },
+      { t: GALLERY.from, pos: [0, data.eyeHeight, GALLERY.z0], look: [0, 10.2 + up, -70], hfov: 74 },
+      { t: GALLERY.to, pos: [0, data.eyeHeight, GALLERY.z1], look: [0, 11.7 + up * 2, -200], hfov: 74 },
       { t: 0.92, pos: cams['E2-licht'].position, look: [0, 10.7 + up * 2, -200], hfov: 74 },
       { t: 1.0, pos: [0, 8.7, -114], look: [0, 10, -200], hfov: 80 },
     ];
     posCurve = new THREE.CatmullRomCurve3(KEYS.map((k) => v3(k.pos)), false, 'centripetal');
     lookCurve = new THREE.CatmullRomCurve3(KEYS.map((k) => v3(k.look)), false, 'centripetal');
+    // Blickrichtung geradeaus am Anfang und Ende des Galeriegangs (wie die Stationen dort)
+    const dirOf = (k) => v3(k.look).sub(v3(k.pos)).normalize();
+    galleryFwd[0] = dirOf(KEYS.find((k) => k.t === GALLERY.from));
+    galleryFwd[1] = dirOf(KEYS.find((k) => k.t === GALLERY.to));
+  }
+
+  // Galeriegang: Erzaehlzeit -> Position. An jeder Nische vergeht mehr Zeit pro Meter (die Kamera wird langsamer).
+  const galleryFwd = [new THREE.Vector3(0, 0, -1), new THREE.Vector3(0, 0, -1)];
+  const gallery = data.niches.map((n) => ({ x: n.center[0], y: n.center[1], z: n.center[2] }));
+  const walk = (() => {
+    const zs = [];
+    const ts = [];
+    let acc = 0;
+    for (let z = GALLERY.z0; z >= GALLERY.z1 - 1e-6; z -= 0.05) {
+      zs.push(z);
+      ts.push(acc);
+      let w = 1;
+      for (const n of gallery) {
+        const d = (z - (n.z + GALLERY.dwellAt)) / GALLERY.dwellWidth;
+        w += GALLERY.dwell * Math.exp(-d * d);
+      }
+      acc += w * 0.05;
+    }
+    return { zs, ts: ts.map((v) => v / acc) };
+  })();
+  function walkZ(u) {
+    const { zs, ts } = walk;
+    let lo = 0;
+    let hi = ts.length - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (ts[mid] <= u) lo = mid;
+      else hi = mid;
+    }
+    const f = clamp((u - ts[lo]) / Math.max(ts[hi] - ts[lo], 1e-9), 0, 1);
+    return lerp(zs[lo], zs[hi], f);
+  }
+  const fwd = new THREE.Vector3();
+  const toNiche = new THREE.Vector3();
+  const lookAt = new THREE.Vector3();
+  function galleryCamera(t) {
+    const u = (t - GALLERY.from) / (GALLERY.to - GALLERY.from);
+    const z = walkZ(u);
+    let niche = null;
+    let h = 0; // 0 = geradeaus, 1 = ganz zur Nische gedreht
+    for (const n of gallery) {
+      const d = z - n.z; // Meter vor der Nische (positiv) bzw. danach (negativ)
+      const k =
+        smoothstep(GALLERY.turnIn[0], GALLERY.turnIn[1], d) * (1 - smoothstep(GALLERY.turnOut[0], GALLERY.turnOut[1], d));
+      if (k > h) {
+        h = k;
+        niche = n;
+      }
+    }
+    camera.position.set(niche ? -Math.sign(niche.x) * GALLERY.shift * h : 0, data.eyeHeight, z);
+    fwd.copy(galleryFwd[0]).lerp(galleryFwd[1], u).normalize();
+    if (niche) {
+      toNiche.set(niche.x, niche.y, niche.z).sub(camera.position).normalize();
+      fwd.lerp(toNiche, h).normalize();
+    }
+    camera.lookAt(lookAt.copy(camera.position).add(fwd));
+    applyFov(lerp(74, GALLERY.hfov, h));
   }
 
   function applyFov(hfov) {
@@ -283,6 +375,10 @@ async function start() {
     const b = KEYS[i + 1];
     const u = clamp((t - a.t) / (b.t - a.t), 0, 1);
     const p = (i + u) / (KEYS.length - 1);
+    if (t > GALLERY.from && t < GALLERY.to) {
+      galleryCamera(t);
+      return;
+    }
     camera.position.copy(posCurve.getPoint(p));
     camera.lookAt(lookCurve.getPoint(p));
     applyFov(THREE.MathUtils.lerp(a.hfov, b.hfov, u * u * (3 - 2 * u)));
