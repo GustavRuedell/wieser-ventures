@@ -64,13 +64,14 @@ const GALLERY = {
   to: 0.8,
   z0: -8, // Position am Anfang (wie Station N1-gang)
   z1: -70, // Position am Ende (Beginn der Schlussstrecke)
+  // Werte fuer eine Nische von 2 m Breite; jede Nische passt sie ueber nicheFrame() an ihre Form an
   dwell: 2.6, // wie viel laenger die Kamera an einer Nische verweilt
   dwellAt: 0.6, // verweilt kurz vor der Nische
   dwellWidth: 1.8,
   turnIn: [5, 1.6], // Drehung zur Nische zwischen 5 m und 1,6 m davor
   turnOut: [-0.2, -3], // zurueck zum Licht zwischen 0,2 m und 3 m danach (sonst lange Blick auf leere Wand)
-  shift: 0.5,
-  hfov: 60,
+  shift: 0.5, // Schritt zur Gegenwand
+  hfov: 58, // Blickfeld an der Nische, waechst nur, wenn die Nische sonst nicht ins Bild passt
   portraitDrop: 0.8, // Hochformat: Blick 0,8 m unter die Nischenmitte, die Nische rueckt nach oben, darunter steht der Text
 };
 
@@ -299,10 +300,10 @@ async function start() {
       const cz = (a.z + b.z + c.z) / 3;
       n.fromBufferAttribute(nor, tri[0]).applyMatrix3(normalMatrix).normalize();
       let k = -1;
-      let best = 1.5;
+      let best = Infinity;
       data.niches.forEach((ni, j) => {
         const d = Math.abs(ni.center[2] - cz);
-        if (Math.sign(ni.center[0]) === Math.sign(cx) && d < best) {
+        if (Math.sign(ni.center[0]) === Math.sign(cx) && d < best && d < ni.photo[0] / 2 + 0.5) {
           best = d;
           k = j;
         }
@@ -413,7 +414,36 @@ async function start() {
 
   // Galeriegang: Erzaehlzeit -> Position. An jeder Nische vergeht mehr Zeit pro Meter (die Kamera wird langsamer).
   const galleryFwd = [new THREE.Vector3(0, 0, -1), new THREE.Vector3(0, 0, -1)];
-  const gallery = data.niches.map((n) => ({ x: n.center[0], y: n.center[1], z: n.center[2] }));
+  // Kamera je Nische. Die Nischen haben verschiedene Formen (Szenendaten: size, photo, depth). Grosse Fotos bekommen
+  // mehr Abstand zur Gegenwand (Schritt), kleine weniger; das Blickfeld bleibt bei GALLERY.hfov, damit kleine Nischen
+  // klein und hohe gross im Bild stehen, und waechst nur, wenn das Foto sonst mehr als die halbe Bildbreite oder 80 %
+  // der Hoehe fuellt oder die Oeffnung mehr als 70 % der Breite (16:9). Die Flaeche bestimmt die Verweilzeit. Fuellt die
+  // Oeffnung mehr als die halbe Bildbreite, rueckt sie nach links: rechts bleibt Platz fuer das Schild.
+  const REF_ASPECT = 16 / 9;
+  function nicheFrame(n) {
+    const [w, h] = n.size;
+    const [pw, ph] = n.photo;
+    const shift = clamp(GALLERY.shift + 0.45 * (Math.max(pw, 0.9 * ph) - 1.65), 0, 1.3);
+    const plane = data.corridorHalfWidth + shift; // Abstand der Kamera zur Wand mit der Oeffnung
+    const back = plane + n.depth; // ... zum Foto
+    const tanMin = Math.tan(THREE.MathUtils.degToRad(GALLERY.hfov / 2));
+    const tan = Math.max(tanMin, pw / (2 * back * 0.5), (ph * REF_ASPECT) / (2 * back * 0.8), w / (2 * plane * 0.7));
+    const hfov = Math.min(THREE.MathUtils.radToDeg(2 * Math.atan(tan)), 76);
+    const half = Math.tan(THREE.MathUtils.degToRad(hfov / 2)) * 2 * plane; // sichtbare Breite an der Wand, in m
+    const open = w / half; // Anteil der Bildbreite, den die Oeffnung einnimmt
+    const center = open > 0.55 ? open / 2 + 0.04 : 0.5; // Lage der Oeffnungsmitte im Bild (Anteil der Breite)
+    const grow = Math.max(w - 2, 0); // Zeit und Drehung wachsen nur fuer breitere Nischen; schmale behalten das alte Tempo
+    return {
+      shift,
+      hfov,
+      aim: (0.5 - center) * half * Math.sign(n.center[0]), // Meter laengs der Wand, um die der Blick an der Mitte vorbeigeht
+      dwell: GALLERY.dwell * clamp(Math.sqrt((w * h) / 4.4), 1, 1.45),
+      dwellWidth: GALLERY.dwellWidth * clamp(w / 2, 1, 1.5),
+      turnIn: [GALLERY.turnIn[0] + 0.6 * grow, GALLERY.turnIn[1] + 0.2 * grow],
+      turnOut: [GALLERY.turnOut[0] - 0.35 * grow, GALLERY.turnOut[1] - 0.35 * grow],
+    };
+  }
+  const gallery = data.niches.map((n) => ({ x: n.center[0], y: n.center[1], z: n.center[2], ...nicheFrame(n) }));
   const walk = (() => {
     const zs = [];
     const ts = [];
@@ -423,8 +453,8 @@ async function start() {
       ts.push(acc);
       let w = 1;
       for (const n of gallery) {
-        const d = (z - (n.z + GALLERY.dwellAt)) / GALLERY.dwellWidth;
-        w += GALLERY.dwell * Math.exp(-d * d);
+        const d = (z - (n.z + GALLERY.dwellAt)) / n.dwellWidth;
+        w += n.dwell * Math.exp(-d * d);
       }
       acc += w * 0.05;
     }
@@ -465,8 +495,7 @@ async function start() {
     let h = 0; // 0 = geradeaus, 1 = ganz zur Nische gedreht
     gallery.forEach((n, j) => {
       const d = z - n.z; // Meter vor der Nische (positiv) bzw. danach (negativ)
-      const k =
-        smoothstep(GALLERY.turnIn[0], GALLERY.turnIn[1], d) * (1 - smoothstep(GALLERY.turnOut[0], GALLERY.turnOut[1], d));
+      const k = smoothstep(n.turnIn[0], n.turnIn[1], d) * (1 - smoothstep(n.turnOut[0], n.turnOut[1], d));
       if (k > h) {
         h = k;
         niche = n;
@@ -474,14 +503,19 @@ async function start() {
       }
     });
     focus.h = h;
-    camera.position.set(niche ? -Math.sign(niche.x) * GALLERY.shift * h : 0, data.eyeHeight, z);
+    camera.position.set(niche ? -Math.sign(niche.x) * niche.shift * h : 0, data.eyeHeight, z);
     fwd.copy(galleryFwd[0]).lerp(galleryFwd[1], u).normalize();
     if (niche) {
-      toNiche.set(niche.x, niche.y - GALLERY.portraitDrop * portrait, niche.z).sub(camera.position).normalize();
+      // aim rueckt breite Nischen im Querformat nach links (Platz fuer das Schild rechts); im Hochformat steht das Schild
+      // darunter, dort bleibt die Nische mittig, sonst waere sie am Rand abgeschnitten
+      toNiche
+        .set(niche.x, niche.y - GALLERY.portraitDrop * portrait, niche.z + niche.aim * (1 - portrait))
+        .sub(camera.position)
+        .normalize();
       fwd.lerp(toNiche, h).normalize();
     }
     camera.lookAt(lookAt.copy(camera.position).add(fwd));
-    applyFov(lerp(74, GALLERY.hfov, h));
+    applyFov(lerp(74, niche ? niche.hfov : 74, h));
   }
 
   function applyFov(hfov) {
@@ -595,7 +629,6 @@ async function start() {
   // Steht eine Nische im Blick, blendet ihr Text daneben ein wie ein Schild im Museum: rechts neben der Oeffnung,
   // wenn dort Platz ist, sonst darunter; reicht auch das nicht (flaches Fenster), liegt es mit hellem Grund ueber
   // dem unteren Rand der Nische. Die Lage folgt der Nische im Bild.
-  const NICHE_SIZE = [2.0, 2.2]; // Breite und Hoehe der Oeffnung wie NICHE_W, NICHE_H in szene.py
   const corner = new THREE.Vector3();
   const labelEdge = () => clamp(innerWidth * 0.025, 16, 40); // Abstand zum Bildrand
   const labelGap = () => clamp(innerWidth * 0.02, 16, 40); // Abstand zur Nische
@@ -619,10 +652,11 @@ async function start() {
   }
   function nicheRect(n) {
     const [x, y, z] = n.opening;
+    const [width, height] = n.size; // Oeffnung der Nische in m
     const r = { left: Infinity, right: -Infinity, top: Infinity, bottom: -Infinity };
     for (const dz of [-0.5, 0.5]) {
       for (const dy of [-0.5, 0.5]) {
-        corner.set(x, y + dy * NICHE_SIZE[1], z + dz * NICHE_SIZE[0]).project(camera);
+        corner.set(x, y + dy * height, z + dz * width).project(camera);
         const sx = ((corner.x + 1) / 2) * innerWidth;
         const sy = ((1 - corner.y) / 2) * innerHeight;
         r.left = Math.min(r.left, sx);

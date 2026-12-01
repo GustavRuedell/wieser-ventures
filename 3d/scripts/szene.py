@@ -56,13 +56,36 @@ WALK_Z = 7.0          # Hoehe des Stegs; der Spalt ist dort gut 4 m breit
 WALK_Y0 = 0.5         # Steg beginnt knapp hinter der Front
 BAND_Y0 = 2.0         # Galerieband beginnt hinter 2 m starker Kante, damit die Logo-Form vorn intakt bleibt
 BAND_H = 3.6          # Hoehe der senkrechten Galeriewand ueber dem Steg
-NICHE_W, NICHE_H, NICHE_D, NICHE_Z = 2.0, 2.2, 1.0, 0.7   # Nische: Breite, Hoehe, Tiefe, Unterkante ueber Steg
+NICHE_MARGIN = (0.25, 0.25, 0.30)   # Rand zwischen Foto und Nischenoeffnung: seitlich, unten, oben
+NICHE_REF_LAMP = 1.28               # Lampenflaeche der Standardnische (Tiefe 1,0 x 0,8, Breite 2,0 - 0,4) = 60 W
+
+
+def _niche(y, side, pw, ph, d, sill, kind="project", color="warm", boost=1.0):
+    """Eine Nische nach dem Format ihres Fotos: pw x ph Meter Foto, die Oeffnung ist das Foto plus Rand, d = Tiefe,
+    sill = Unterkante ueber dem Steg. Die Lampe waechst mit ihrer Flaeche, damit grosse und kleine Nischen gleich
+    hell wirken; hohe Fotos bekommen zusaetzlich eine schwache Lampe von unten (sonst bleibt ihr Fuss dunkel)."""
+    mx, mb, mt = NICHE_MARGIN
+    w, h = pw + 2 * mx, ph + mb + mt
+    lamp = (d * 0.8) * (w - 0.4)
+    return {"y": y, "side": side, "pw": pw, "ph": ph, "w": w, "h": h, "d": d, "sill": sill, "kind": kind,
+            "color": color, "energy": round(60.0 * boost * lamp / NICHE_REF_LAMP, 1), "uplight": ph >= 2.0}
+
+
 # Sieben Nischen (sechs Schritte aus Gregors freigegebenen Texten plus "Right now"), alle vor der Schlussstrecke
 # ins Licht (ab y = 66 keine Nischen mehr): beim Vorbeigehen dreht sich die Kamera zu jeder Nische, das Ende bleibt
-# ein ungestoerter Gang ins Licht. Abstand 8 m; die Backschnitte in bake_web.py (Y_CUTS) liegen zwischen den Nischen.
-PROJECTS = [(16.0, "L", False), (24.0, "R", False), (32.0, "L", False), (40.0, "R", False), (48.0, "L", False),
-            (56.0, "R", False)]
-RIGHT_NOW = (64.0, "L")  # letzte Nische "Right now"
+# ein ungestoerter Gang ins Licht. Mindestens 8 m von Mitte zu Mitte (sonst greifen die Kameradrehungen ineinander);
+# die Backschnitte in bake_web.py (Y_CUTS) liegen zwischen den Nischen. Die Form folgt dem Inhalt: Schachbrett
+# quadratisch, "Under 15 percent" ein schmaler Schlitz, das Studio breit, UNFILTERED gross und tief, "Day one" klein
+# auf Augenhoehe, "Right now" hoch.
+NICHES = [
+    _niche(15.0, "L", 1.5, 1.5, 1.0, 0.80),                                       # 01  0 -> 90+
+    _niche(23.0, "R", 0.7, 2.4, 1.0, 0.35),                                       # 02  Under 15 percent
+    _niche(32.0, "L", 1.5, 1.65, 1.0, 0.70),                                      # 03  Giving first
+    _niche(41.0, "R", 2.6, 1.5, 1.0, 0.90),                                       # 04  The studio
+    _niche(50.0, "L", 3.2, 2.0, 1.4, 0.55),                                       # 05  UNFILTERED by UNHYDE
+    _niche(58.0, "R", 1.0, 1.0, 1.2, 1.05),                                       # 06  Day one
+    _niche(66.0, "L", 1.1, 2.4, 1.0, 0.30, kind="right-now", color="patina", boost=1.5),   # 07  Right now
+]
 
 # ------------------------------------------------------------------ Himmelslicht am Ende
 LIGHT_WALL_Y = DEPTH + 40.0   # leuchtende Flaeche hinter dem Ende des Gangs
@@ -445,17 +468,21 @@ def add_camera(name, loc, target, lens):
 
 
 # ------------------------------------------------------------------ Szene
-def niche(i, yc, side, xw, cut_coll, panel_mat, energy, color):
-    """Rechteckige Nische in der senkrechten Galeriewand, mit Bildflaeche und Licht."""
-    s = 1.0 if side == "R" else -1.0
-    nz = WALK_Z + NICHE_Z
-    box(f"Nische-{i}", sorted((s * (xw - 1.0), s * (xw + NICHE_D))), (yc - NICHE_W / 2, yc + NICHE_W / 2),
-        (nz, nz + NICHE_H), coll=cut_coll)
-    box(f"Bild-{i}", sorted((s * (xw + NICHE_D - 0.05), s * (xw + NICHE_D - 0.02))),
-        (yc - NICHE_W / 2 + 0.25, yc + NICHE_W / 2 - 0.25), (nz + 0.25, nz + NICHE_H - 0.3), mat=panel_mat)
-    add_area(f"Nischenlicht-{i}", (s * (xw + NICHE_D / 2), yc, nz + NICHE_H - 0.04), (0.0, 0.0, 0.0),
-             energy, color, NICHE_D * 0.8, NICHE_W - 0.4)
-    return Vector((s * (xw + 0.6), yc, nz + NICHE_H / 2))
+def niche(i, n, xw, cut_coll, panel_mat):
+    """Rechteckige Nische in der senkrechten Galeriewand, mit Bildflaeche und Licht. n: Eintrag aus NICHES."""
+    s = 1.0 if n["side"] == "R" else -1.0
+    yc, w, h, d = n["y"], n["w"], n["h"], n["d"]
+    nz = WALK_Z + n["sill"]
+    color = normalized(PATINA) if n["color"] == "patina" else WARM
+    box(f"Nische-{i}", sorted((s * (xw - 1.0), s * (xw + d))), (yc - w / 2, yc + w / 2), (nz, nz + h), coll=cut_coll)
+    box(f"Bild-{i}", sorted((s * (xw + d - 0.05), s * (xw + d - 0.02))), (yc - n["pw"] / 2, yc + n["pw"] / 2),
+        (nz + NICHE_MARGIN[1], nz + NICHE_MARGIN[1] + n["ph"]), mat=panel_mat)
+    add_area(f"Nischenlicht-{i}", (s * (xw + d / 2), yc, nz + h - 0.04), (0.0, 0.0, 0.0),
+             n["energy"], color, d * 0.8, w - 0.4)
+    if n["uplight"]:
+        add_area(f"Nischenlicht-{i}-unten", (s * (xw + d / 2), yc, nz + 0.04), (math.pi, 0.0, 0.0),
+                 round(n["energy"] * 0.3, 1), color, d * 0.8, w - 0.4)
+    return Vector((s * (xw + 0.6), yc, nz + h / 2))
 
 
 def front_plate(leaves, mat):
@@ -621,17 +648,10 @@ def build_scene(cw):
     front_plate(leaves, ground_mat)
     front_cover(leaves, leaf_mat, walk_mat)
 
-    # Nischen: fuenf Projekte, dann "Right now" in Patina-Licht
+    # Nischen: sechs Schritte, dann "Right now" in Patina-Licht (Form, Lage und Lampenstaerke stehen in NICHES)
     cams = dict(CAMERAS)
-    for i, (yc, side, hot) in enumerate(PROJECTS, start=1):
-        # alle Projekt-Nischen gleich hell: in jede kommt ein Bild (die hervorgehobene Nische mit 180 W war
-        # oben ueberbelichtet und strahlte aus der Nische heraus)
-        target = niche(i, yc, side, xb[side], cuts[side], panel_mat, 60, WARM)
-        if hot:
-            s = 1.0 if side == "R" else -1.0
-            cams["N2-nah"] = ((-s * (xb[side] - 1.4), yc - 6.5, EYE - 0.05), target, 30)
-    yc, side = RIGHT_NOW
-    niche(len(PROJECTS) + 1, yc, side, xb[side], cuts[side], panel_mat, 90, normalized(PATINA))
+    for i, n in enumerate(NICHES, start=1):
+        niche(i, n, xb[n["side"]], cuts[n["side"]], panel_mat)
 
     for side, ob in walls.items():
         cut_with(ob, cuts[side])

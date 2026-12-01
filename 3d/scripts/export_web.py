@@ -39,21 +39,23 @@ def to_hex(rgb_linear):
 
 def niche_data(leaves):
     xb = {side: abs(szene.inner_x(leaves[side], szene.WALK_Z + szene.BAND_H)) for side in leaves}
-    items = [(yc, side, hot, "project") for yc, side, hot in szene.PROJECTS]
-    items.append((szene.RIGHT_NOW[0], szene.RIGHT_NOW[1], False, "right-now"))
     out = []
-    for i, (yc, side, hot, kind) in enumerate(items, start=1):
+    for i, n in enumerate(szene.NICHES, start=1):
+        side, yc = n["side"], n["y"]
         s = 1.0 if side == "R" else -1.0
-        x_mid = s * (xb[side] + szene.NICHE_D / 2)
-        z0 = szene.WALK_Z + szene.NICHE_Z
+        x_mid = s * (xb[side] + n["d"] / 2)
+        z0 = szene.WALK_Z + n["sill"]
         out.append({
             "id": i,
-            "kind": kind,
+            "kind": n["kind"],
             "side": side,
-            "hot": hot,
-            "center": to_three((x_mid, yc, z0 + szene.NICHE_H / 2)),
-            "light": to_three((x_mid, yc, z0 + szene.NICHE_H - 0.15)),
-            "opening": to_three((s * xb[side], yc, z0 + szene.NICHE_H / 2)),
+            "center": to_three((x_mid, yc, z0 + n["h"] / 2)),
+            "light": to_three((x_mid, yc, z0 + n["h"] - 0.15)),
+            "opening": to_three((s * xb[side], yc, z0 + n["h"] / 2)),
+            # Oeffnung (Breite entlang des Gangs, Hoehe), Tiefe und Foto (Breite, Hoehe) in Metern
+            "size": [round(n["w"], 3), round(n["h"], 3)],
+            "depth": n["d"],
+            "photo": [n["pw"], n["ph"]],
         })
     return out, xb
 

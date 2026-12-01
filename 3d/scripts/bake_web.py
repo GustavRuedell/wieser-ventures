@@ -171,15 +171,18 @@ def prepare():
 
     leaves = szene.read_leaves()
     xw = {s: abs(szene.inner_x(leaves[s], szene.WALK_Z + szene.BAND_H)) for s in leaves}  # Ebene der Galeriewand
-    x_gang = max(xw.values()) + szene.NICHE_D + 0.3
-    nz = szene.WALK_Z + szene.NICHE_Z
-    niche_y = [yc for yc, _, _ in szene.PROJECTS] + [szene.RIGHT_NOW[0]]
+    x_gang = max(xw.values()) + max(n["d"] for n in szene.NICHES) + 0.3
 
     def in_niche(f):
         c = f.calc_center_median()
-        w = xw["R" if c.x > 0 else "L"]
-        return (w + 0.02 <= abs(c.x) <= w + szene.NICHE_D + 0.05 and nz - 0.05 <= c.z <= nz + szene.NICHE_H + 0.05
-                and any(abs(c.y - yc) <= szene.NICHE_W / 2 + 0.05 for yc in niche_y))
+        side = "R" if c.x > 0 else "L"
+        w = xw[side]
+        for n in szene.NICHES:
+            nz = szene.WALK_Z + n["sill"]
+            if (n["side"] == side and w + 0.02 <= abs(c.x) <= w + n["d"] + 0.05
+                    and nz - 0.05 <= c.z <= nz + n["h"] + 0.05 and abs(c.y - n["y"]) <= n["w"] / 2 + 0.05):
+                return True
+        return False
 
     def in_gang(f):
         c = f.calc_center_median()
