@@ -6,8 +6,8 @@ $blender = "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe"
 $script = "3d/scripts/bake_web.py"
 $blend = "3d/blend/backen.blend"
 $jobs = @(
-  @("gang", "a"), @("nischen", "a"), @("huelle", "a"), @("steg", "a"), @("boden", "a"),
-  @("gang", "b"), @("nischen", "b"), @("huelle", "b"), @("steg", "b")
+  @("gang", "a"), @("halle", "a"), @("huelle", "a"), @("steg", "a"), @("boden", "a"),
+  @("gang", "b"), @("halle", "b"), @("huelle", "b"), @("steg", "b")
 )
 $start = Get-Date
 

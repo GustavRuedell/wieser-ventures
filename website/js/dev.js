@@ -6,10 +6,10 @@ const STATIONS = [
   0.45, 0.52, 0.6, 0.68, 0.75, 0.8, 0.85, 0.9, 0.93, 0.95, 0.97, 1,
 ];
 
-// Sichtbare Nischen-Schilder (HTML) in den Kontaktbogen uebertragen: gleiche Lage, Schrift und Farbe, damit man
+// Sichtbare Bild-Schilder (HTML) in den Kontaktbogen uebertragen: gleiche Lage, Schrift und Farbe, damit man
 // Lesbarkeit und Platz auch ohne sichtbares Browserfenster pruefen kann.
 function drawLabels(g, x0, y0, scale) {
-  for (const el of document.querySelectorAll('.niche-label')) {
+  for (const el of document.querySelectorAll('.step-label')) {
     const op = Number(el.style.opacity || 0);
     if (op < 0.01) continue;
     const m = /translate3d\(([-\d.]+)px, ([-\d.]+)px/.exec(el.style.transform);
@@ -99,9 +99,9 @@ export function install(app) {
     app.render();
   }
 
-  // Alle Nischen an ihrer Verweil-Stelle, z. B. await wv.niches('nischen-desktop')
-  const nicheSheet = (name, cols = 4, cellW = 420) =>
-    sheet(name, app.niches.map((n, k) => ({ t: app.nicheTime(k), label: `Nische ${k + 1}` })), cols, cellW);
+  // Alle Bilder der Halle an der Stelle, an der der Blick auf ihnen ruht, z. B. await wv.panelSheet('halle-desktop')
+  const panelSheet = (name, cols = 4, cellW = 420) =>
+    sheet(name, app.hall.panels.map((p, k) => ({ t: app.panelTime(k), label: `Bild ${k + 1}` })), cols, cellW);
 
-  window.wv = { ...app, sheet, at, nicheSheet };
+  window.wv = { ...app, sheet, at, panelSheet };
 }

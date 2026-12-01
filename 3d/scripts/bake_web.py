@@ -2,23 +2,23 @@
 Backt das Licht der Szene fuer die Website (Lichtkarten).
 
 Statt einfacher Echtzeit-Beleuchtung zeigt der Browser dann das Licht aus Cycles: weiche Schatten,
-dunklere Ecken, Licht, das zwischen den Waenden hin- und herfaellt, warmes Licht aus den Nischen.
+dunklere Ecken, Licht, das zwischen den Waenden hin- und herfaellt, warmes Licht auf den Bildern der Halle.
 
 Schritte (jeder in einem eigenen Blender-Lauf, damit keiner an ein Zeitlimit stoesst):
-  prepare  Szene bauen, in Backobjekte aufteilen (gang, huelle, steg, boden), UVs anlegen,
+  prepare  Szene bauen, in Backobjekte aufteilen (gang, halle, huelle, steg, boden), UVs anlegen,
            speichern als 3d/blend/backen.blend
   bake     ein Objekt in einer Lichtebene backen -> 3d/bake/<objekt>-<ebene>.exr (Gleitkomma)
   export   entrauschen, als WebP fuer die Website verpacken, GLB und Szenendaten schreiben
 
 Backobjekte:
   gang     Galerieband und Abschluss am Eingang (nah an der Kamera: feine Aufloesung)
-  nischen  Innenflaechen der Nischen und Bildflaechen (eigene Karte, sehr fein, viel hellere Werte)
+  halle    runde Halle: Wand, Decke und Bildtafeln (eigene Karte, fein, hellere Werte unter den Bildlichtern)
   huelle   alle uebrigen Flaechen der beiden Blaetter
-  steg     Steg und Steg ins Licht
+  steg     Steg mit runder Plattform und Steg ins Licht
   boden    Boden um das Zeichen (Schatten des Zeichens beim Start)
 
 Lichtebenen:
-  a  Himmel, Sonne, Nischenlampen, Lichtlinien (immer an)
+  a  Himmel, Sonne, Bildlichter, Lichtlinien (immer an)
   b  nur der Strahler am Ende (die Website blendet das Himmelslicht mit dem Scrollen ein)
 
 Aufruf (PowerShell, im Projektordner):
@@ -50,17 +50,17 @@ WEB_DIR = os.path.join(szene.ROOT, "website", "assets")
 TEX_DIR = os.path.join(WEB_DIR, "licht")
 
 # Aufloesung der Lichtkarten, Rauheit fuer den Glanz im Browser, Samples je Lichtebene (danach entrauscht
-# OpenImageDenoise). Die Nischen haben eine eigene Karte: direkt unter den Lampen ist es rund 30-mal heller als
-# an den Waenden, in einer gemeinsamen 8-Bit-Karte blieben fuer die Waende zu wenige Helligkeitsstufen.
+# OpenImageDenoise). Die Halle hat eine eigene Karte: unter den Bildlichtern ist es viel heller als an den
+# Gangwaenden, in einer gemeinsamen 8-Bit-Karte blieben fuer die Waende zu wenige Helligkeitsstufen.
 TARGETS = {
     "gang": {"size": 4096, "rough": 0.45, "samples": {"a": 64, "b": 48}},
-    "nischen": {"size": 2048, "rough": 0.45, "samples": {"a": 192, "b": 64}},
+    "halle": {"size": 4096, "rough": 0.45, "samples": {"a": 128, "b": 48}},
     "huelle": {"size": 4096, "rough": 0.45, "samples": {"a": 64, "b": 48}},
     "steg": {"size": 2048, "rough": 0.3, "samples": {"a": 96, "b": 64}},
     "boden": {"size": 2048, "rough": 0.25, "samples": {"a": 64}},
 }
-# Lange Flaechen in Stuecke teilen, damit die UV-Inseln sich gut packen lassen (zwischen den Nischen)
-Y_CUTS = (28.0, 44.0, 60.0, 83.0, 120.0)
+# Lange Flaechen in Stuecke teilen, damit die UV-Inseln sich gut packen lassen (vor und hinter der Halle)
+Y_CUTS = (18.0, 33.0, 51.0, 68.0, 85.0, 120.0)
 # Gebackener Boden rund ums Zeichen (x halbe Breite, y von..bis); weiter draussen ist das Licht gleichmaessig
 GROUND_NEAR = (130.0, -230.0, 230.0)
 BAKE_MARGIN = 16         # Bildpunkte, um die jede Insel nach aussen erweitert wird (keine dunklen Naehte)
@@ -171,29 +171,27 @@ def prepare():
 
     leaves = szene.read_leaves()
     xw = {s: abs(szene.inner_x(leaves[s], szene.WALK_Z + szene.BAND_H)) for s in leaves}  # Ebene der Galeriewand
-    x_gang = max(xw.values()) + szene.NICHE_D + 0.3
-    nz = szene.WALK_Z + szene.NICHE_Z
-    niche_y = [yc for yc, _, _ in szene.PROJECTS] + [szene.RIGHT_NOW[0]]
+    x_gang = max(xw.values()) + 0.3
 
-    def in_niche(f):
+    def in_hall(f):
+        """Wand, Decke und Boden der runden Halle (alles innerhalb des Hallenzylinders)."""
         c = f.calc_center_median()
-        w = xw["R" if c.x > 0 else "L"]
-        return (w + 0.02 <= abs(c.x) <= w + szene.NICHE_D + 0.05 and nz - 0.05 <= c.z <= nz + szene.NICHE_H + 0.05
-                and any(abs(c.y - yc) <= szene.NICHE_W / 2 + 0.05 for yc in niche_y))
+        return (math.hypot(c.x, c.y - szene.HALL_Y) <= szene.HALL_R + 0.05
+                and szene.WALK_Z - 0.7 <= c.z <= szene.WALK_Z + szene.HALL_H + 0.05)
 
     def in_gang(f):
         c = f.calc_center_median()
         return (abs(c.x) <= x_gang and szene.WALK_Z - 1.0 <= c.z <= szene.WALK_Z + szene.BAND_H + 0.3
-                and szene.BAND_Y0 - 0.3 <= c.y <= szene.DEPTH + 0.3 and not in_niche(f))
+                and szene.BAND_Y0 - 0.3 <= c.y <= szene.DEPTH + 0.3 and not in_hall(f))
 
-    gang, nischen, huelle = [], [], []
+    gang, halle, huelle = [], [], []
     for side in ("L", "R"):
         src = bpy.data.objects[f"Blatt-{side}"]
         gang.append(part_of(src, f"Gang-{side}", in_gang))
-        nischen.append(part_of(src, f"Nischen-{side}", in_niche))
-        huelle.append(part_of(src, f"Huelle-{side}", lambda f: not in_gang(f) and not in_niche(f)))
+        halle.append(part_of(src, f"Halle-{side}", in_hall))
+        huelle.append(part_of(src, f"Huelle-{side}", lambda f: not in_gang(f) and not in_hall(f)))
         bpy.data.objects.remove(src, do_unlink=True)
-    nischen += [o for o in bpy.data.objects if o.name.startswith("Bild-")]
+    halle += [o for o in bpy.data.objects if o.name.startswith("Bild-")]
     gang.append(bpy.data.objects["Eingang-Abschluss"])
 
     # Die Unterseite des Stegs sieht man nie: weglassen spart die halbe Lichtkarte
@@ -213,7 +211,7 @@ def prepare():
     near, _far = split_ground()
     objs = {
         "gang": join(gang, "gang"),
-        "nischen": join(nischen, "nischen"),
+        "halle": join(halle, "halle"),
         "huelle": join(huelle, "huelle"),
         "steg": join(steg, "steg"),
         "boden": near,
@@ -246,8 +244,8 @@ def setup_cycles(samples):
 
 
 def set_layer(layer):
-    """Ebene a: Himmel, Sonne, Nischen, Lichtlinien. Ebene b: nur der Strahler am Ende."""
-    base = [o for o in bpy.data.objects if o.name == "Sonne" or o.name.startswith("Nischenlicht")]
+    """Ebene a: Himmel, Sonne, Bildlichter, Lichtlinien. Ebene b: nur der Strahler am Ende."""
+    base = [o for o in bpy.data.objects if o.name == "Sonne" or o.name.startswith(("Nischenlicht", "Bildlicht"))]
     for o in base:
         o.hide_render = layer != "a"
     for name in HEAVEN:
@@ -267,9 +265,9 @@ def bake(target, layer, samples, size):
     if target == "boden":
         # Kein Schatten des Zeichens auf dem Boden (Wunsch des Users): fuer die Bodenkarte ist das Zeichen samt Steg
         # unsichtbar - kein Schatten, keine Abdunklung durch verdeckten Himmel. Im Gang bleiben alle Schatten.
-        for name in ("gang", "nischen", "huelle", "steg", "Lichtband-L", "Lichtband-R"):
-            other = bpy.data.objects.get(name)
-            if other:
+        for other in bpy.data.objects:
+            if other.name in ("gang", "halle", "nischen", "huelle", "steg") or other.name.startswith(("Lichtband",
+                                                                                                    "Lichtring")):
                 other.hide_render = True
     ob = bpy.data.objects[target]
     img = bpy.data.images.new(f"{target}-{layer}", size, size, alpha=False, float_buffer=True)
@@ -404,6 +402,8 @@ def export(quality, use_denoise, only=None, textures_only=False):
                 baked = json.load(fh).get("baked", {})
         except FileNotFoundError:
             pass
+        # Karten von Backobjekten, die es nicht mehr gibt (z. B. die frueheren Nischen), nicht weitertragen
+        baked = {k: v for k, v in baked.items() if k in TARGETS or k == "boden-fern"}
     for target, cfg in TARGETS.items():
         entry = dict(baked.get(target, {}), rough=cfg["rough"])
         for layer in cfg["samples"]:

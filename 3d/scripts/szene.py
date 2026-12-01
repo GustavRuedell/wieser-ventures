@@ -3,8 +3,9 @@ wieser.ventures - 3D-Szene "Die Schlucht" (aktueller Stand)
 
 Das Zeichen (assets/logo/wieser-ventures-zeichen.svg) steht 80 m breit im Raum. Die beiden Blaetter
 sind zu langen Waenden hochgezogen; die Kamera fliegt ins V. Darin liegt auf 7 m Hoehe ein Steg mit
-senkrechtem Galerieband, in dem die Projekte als beleuchtete Nischen sitzen. Die letzte Nische heisst
-"Right now". Am Ende des Gangs faellt Himmelslicht frontal entgegen: eine unklare Zukunft, aber gross.
+senkrechtem Galerieband. Mitten im Gang oeffnet er sich zu einer runden Halle ("gebogene Galerie"): Gregors
+Schritte haengen als gebogene Bildtafeln auf der Rundung, das letzte Bild heisst "Right now". Am Ende des
+Gangs faellt Himmelslicht frontal entgegen: eine unklare Zukunft, aber gross.
 
 Farbfassungen (--colorway):
   blatt     Blaetter in Patina, Himmel und Boden in Petrol wie im Logo
@@ -56,13 +57,25 @@ WALK_Z = 7.0          # Hoehe des Stegs; der Spalt ist dort gut 4 m breit
 WALK_Y0 = 0.5         # Steg beginnt knapp hinter der Front
 BAND_Y0 = 2.0         # Galerieband beginnt hinter 2 m starker Kante, damit die Logo-Form vorn intakt bleibt
 BAND_H = 3.6          # Hoehe der senkrechten Galeriewand ueber dem Steg
-NICHE_W, NICHE_H, NICHE_D, NICHE_Z = 2.0, 2.2, 1.0, 0.7   # Nische: Breite, Hoehe, Tiefe, Unterkante ueber Steg
-# Sieben Nischen (sechs Schritte aus Gregors freigegebenen Texten plus "Right now"), alle vor der Schlussstrecke
-# ins Licht (ab y = 66 keine Nischen mehr): beim Vorbeigehen dreht sich die Kamera zu jeder Nische, das Ende bleibt
-# ein ungestoerter Gang ins Licht. Abstand 8 m; die Backschnitte in bake_web.py (Y_CUTS) liegen zwischen den Nischen.
-PROJECTS = [(16.0, "L", False), (24.0, "R", False), (32.0, "L", False), (40.0, "R", False), (48.0, "L", False),
-            (56.0, "R", False)]
-RIGHT_NOW = (64.0, "L")  # letzte Nische "Right now"
+
+# ------------------------------------------------------------------ Gebogene Galerie
+# Runde Halle mitten im Gang, in beide Blaetter geschnitten: Wand 5 m hoch, darueber Decke aus den Blaettern, in der
+# Mitte offen zum Himmel. Die sieben Bilder (Gregors freigegebene Schritte) haengen als gebogene Tafeln auf der
+# Rundung. Auf der Website dreht sich die Kamera in der Hallenmitte einmal herum, Bild fuer Bild, dann ins Licht.
+HALL_Y = 42.0                 # Mitte der Halle (Schnitte fuers Backen in bake_web.py: Y_CUTS liegen ausserhalb)
+HALL_R = 9.0                  # Radius bis zur Wand
+HALL_H = 5.0                  # Wandhoehe ueber dem Steg
+HALL_SEGMENTS = 192           # Unterteilung der Rundung (knapp 2 Grad)
+PANEL_W, PANEL_H, PANEL_Z = 2.8, 3.08, 0.6   # Bildtafel: Breite entlang der Rundung, Hoehe, Unterkante ueber Steg
+PANEL_GAP = 0.04              # Abstand der Tafel vor der Wand
+# Richtung jeder Tafel von der Hallenmitte, in Grad im Uhrzeigersinn ab "geradeaus" (zum Licht): rechte Wand drei,
+# linke Wand vier Bilder, zuletzt "Right now" in Patina-Licht, kurz bevor der Blick wieder zum Licht zeigt.
+# Abstand 36 Grad: zwischen zwei Tafeln bleibt Wand fuer den Text daneben.
+PANELS = [(54.0, "project"), (90.0, "project"), (126.0, "project"), (216.0, "project"), (252.0, "project"),
+          (288.0, "project"), (324.0, "right-now")]
+# Galerie-Strahler je Bild (Spot: Leistung wie ein Punktlicht, wirkt nur im Kegel). Vorher Flaechenlichter: die
+# machten einen harten hellen Fleck auf der Wand ueber dem Bild und "Right now" oben ueberbelichtet.
+PANEL_LIGHT = 1500.0
 
 # ------------------------------------------------------------------ Himmelslicht am Ende
 LIGHT_WALL_Y = DEPTH + 40.0   # leuchtende Flaeche hinter dem Ende des Gangs
@@ -90,7 +103,10 @@ CAMERAS = {  # Name: (Position, Zielpunkt, Brennweite in mm)
     "N1-gang": ((0.0, 8.0, EYE), (0.0, 70.0, WALK_Z + 3.2), 22),
     "E1-ende": ((0.0, 66.0, EYE), (0.0, 200.0, EYE + 3.0), 24),
     "E2-licht": ((0.0, 90.0, EYE), (0.0, 200.0, EYE + 2.0), 24),
-    # N2-nah wird aus der hervorgehobenen Nische berechnet
+    # Pruefansichten der Halle: von hinten hinein, vor Bild 2 (rechts), schraeg ueber die linke Wand
+    "H1-halle": ((0.0, HALL_Y - 13.0, EYE), (0.0, HALL_Y + 10.0, EYE + 0.6), 22),
+    "H2-bild": ((2.0, HALL_Y, EYE), (HALL_R, HALL_Y, WALK_Z + PANEL_Z + PANEL_H / 2), 31),
+    "H3-wand": ((-1.4, HALL_Y - 1.4, EYE), (-HALL_R, HALL_Y + 2.5, WALK_Z + PANEL_Z + PANEL_H / 2), 22),
 }
 
 QUALITY = {
@@ -445,17 +461,111 @@ def add_camera(name, loc, target, lens):
 
 
 # ------------------------------------------------------------------ Szene
-def niche(i, yc, side, xw, cut_coll, panel_mat, energy, color):
-    """Rechteckige Nische in der senkrechten Galeriewand, mit Bildflaeche und Licht."""
-    s = 1.0 if side == "R" else -1.0
-    nz = WALK_Z + NICHE_Z
-    box(f"Nische-{i}", sorted((s * (xw - 1.0), s * (xw + NICHE_D))), (yc - NICHE_W / 2, yc + NICHE_W / 2),
-        (nz, nz + NICHE_H), coll=cut_coll)
-    box(f"Bild-{i}", sorted((s * (xw + NICHE_D - 0.05), s * (xw + NICHE_D - 0.02))),
-        (yc - NICHE_W / 2 + 0.25, yc + NICHE_W / 2 - 0.25), (nz + 0.25, nz + NICHE_H - 0.3), mat=panel_mat)
-    add_area(f"Nischenlicht-{i}", (s * (xw + NICHE_D / 2), yc, nz + NICHE_H - 0.04), (0.0, 0.0, 0.0),
-             energy, color, NICHE_D * 0.8, NICHE_W - 0.4)
-    return Vector((s * (xw + 0.6), yc, nz + NICHE_H / 2))
+def hall_point(theta_deg, r, z):
+    """Punkt in der Halle: Richtung theta (Grad, im Uhrzeigersinn ab geradeaus = +Y), Abstand r von der Mitte."""
+    th = math.radians(theta_deg)
+    return Vector((r * math.sin(th), HALL_Y + r * math.cos(th), z))
+
+
+def hall_span(x, r=HALL_R):
+    """Wo eine Linie entlang des Gangs (bei x) den Hallenkreis mit Radius r schneidet: y beim Eintritt, beim Austritt."""
+    c = math.sqrt(r * r - x * x)
+    return HALL_Y - c, HALL_Y + c
+
+
+def ring_strip(bm, a0, a1, profile, n):
+    """Ring-Streifen von Winkel a0 bis a1: profile = Punkte (r, z) eines geschlossenen Querschnitts. Gibt die
+    Querschnitte zurueck (erster und letzter fuer die Endflaechen)."""
+    cols = []
+    for k in range(n + 1):
+        a = a0 + (a1 - a0) * k / n
+        cols.append([bm.verts.new(hall_point(a, r, z)) for r, z in profile])
+    m = len(profile)
+    for c0, c1 in zip(cols, cols[1:]):
+        for j in range(m):
+            jj = (j + 1) % m
+            bm.faces.new((c0[j], c1[j], c1[jj], c0[jj]))
+    bm.faces.new(cols[0])
+    bm.faces.new(list(reversed(cols[-1])))
+    return cols
+
+
+def hall_cutter(name, coll):
+    """Zylinder, der die Halle aus einem Blatt schneidet: vom Boden des Galeriebands bis unter die Decke."""
+    z0, z1 = WALK_Z - 0.6, WALK_Z + HALL_H
+    bm = bmesh.new()
+    bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=HALL_SEGMENTS, radius1=HALL_R,
+                          radius2=HALL_R, depth=z1 - z0)
+    bmesh.ops.translate(bm, verts=bm.verts[:], vec=(0.0, HALL_Y, (z0 + z1) / 2))
+    make_outward(bm)
+    return mesh_object(name, bm, None, coll)
+
+
+def curved_panel(i, theta_deg, mat, n=24):
+    """Gebogene Bildtafel, 3 cm stark, folgt der Hallenwand; Vorderseite (zur Mitte) gerundet schattiert."""
+    r0 = HALL_R - PANEL_GAP - 0.03
+    r1 = HALL_R - PANEL_GAP
+    half = math.degrees(PANEL_W / 2 / r0)
+    z0, z1 = WALK_Z + PANEL_Z, WALK_Z + PANEL_Z + PANEL_H
+    bm = bmesh.new()
+    ring_strip(bm, theta_deg - half, theta_deg + half, ((r0, z0), (r0, z1), (r1, z1), (r1, z0)), n)
+    make_outward(bm)
+    bm.normal_update()
+    for f in bm.faces:
+        c = f.calc_center_median()
+        radial = Vector((c.x, c.y - HALL_Y, 0.0)).normalized()
+        f.smooth = f.normal.dot(radial) < -0.9   # nur die Vorderseite rund, Kanten bleiben scharf
+    return mesh_object(f"Bild-{i}", bm, mat)
+
+
+def panel_light(i, theta_deg, energy, color):
+    """Galerie-Strahler knapp unter der Decke, 2,4 m vor der Wand, auf die Bildmitte gerichtet: ein weicher Lichtkegel
+    liegt auf dem Bild und etwas Wand drumherum, ohne harten Fleck darueber."""
+    pos = hall_point(theta_deg, HALL_R - 2.4, WALK_Z + HALL_H - 0.2)
+    target = hall_point(theta_deg, HALL_R, WALK_Z + PANEL_Z + 0.5 * PANEL_H)
+    rot = (target - pos).to_track_quat("-Z", "Y").to_euler()
+    return add_light(f"Bildlicht-{i}", "SPOT", pos, rot, energy, color, spot_size=math.radians(80), spot_blend=0.5,
+                     shadow_soft_size=0.12)
+
+
+def hall_lines(line_mat, xb):
+    """Lichtlinie am Fuss der Hallenwand (wie im Gang), unterbrochen, wo der Gang durch die Halle fuehrt."""
+    edge = math.degrees(math.asin((xb - 0.07) / (HALL_R - 0.07)))
+    profile = ((HALL_R - 0.12, WALK_Z), (HALL_R - 0.12, WALK_Z + 0.05), (HALL_R - 0.02, WALK_Z + 0.05),
+               (HALL_R - 0.02, WALK_Z))
+    for k, (a0, a1) in enumerate(((edge, 180.0 - edge), (180.0 + edge, 360.0 - edge)), start=1):
+        bm = bmesh.new()
+        ring_strip(bm, a0, a1, profile, max(8, round((a1 - a0) / 1.5)))
+        make_outward(bm)
+        mesh_object(f"Lichtring-{k}", bm, line_mat)
+
+
+def walkway(width, mat):
+    """Steg mit runder Plattform in der Halle, aus einem Umriss (Gangstreifen plus Kreis), 0,5 m stark. Die Plattform
+    reicht wie der Steg 0,6 m unter die Wand."""
+    rf = HALL_R + 0.6
+    alpha = math.degrees(math.asin(width / rf))
+    y_in, y_out = hall_span(width, rf)
+    n = 96
+    pts = [(-width, WALK_Y0), (width, WALK_Y0), (width, y_in)]
+    for j in range(1, n):  # rechte Seite der Plattform, von hinten nach vorn
+        p = hall_point(180.0 - alpha - (180.0 - 2 * alpha) * j / n, rf, 0.0)
+        pts.append((p.x, p.y))
+    pts += [(width, y_out), (width, DEPTH), (-width, DEPTH), (-width, y_out)]
+    for j in range(1, n):  # linke Seite, von vorn nach hinten
+        p = hall_point(360.0 - alpha - (180.0 - 2 * alpha) * j / n, rf, 0.0)
+        pts.append((p.x, p.y))
+    pts.append((-width, y_in))
+    bm = bmesh.new()
+    top = [bm.verts.new((x, y, WALK_Z)) for x, y in pts]
+    bot = [bm.verts.new((x, y, WALK_Z - 0.5)) for x, y in pts]
+    bm.faces.new(top)
+    bm.faces.new(list(reversed(bot)))
+    for i in range(len(pts)):
+        j = (i + 1) % len(pts)
+        bm.faces.new((top[i], top[j], bot[j], bot[i]))
+    make_outward(bm)
+    return mesh_object("Steg", bm, mat)
 
 
 def front_plate(leaves, mat):
@@ -605,33 +715,34 @@ def build_scene(cw):
         bpy.context.scene.collection.children.link(c)
         cuts[side] = c
 
-    # Senkrechtes Galerieband, Lichtlinien am Wandfuss, Steg
+    # Senkrechtes Galerieband mit runder Halle, Lichtlinien am Wandfuss (vor und hinter der Halle), Steg
     xb = {side: abs(inner_x(leaves[side], WALK_Z + BAND_H)) for side in leaves}
     for side in leaves:
         s = 1.0 if side == "R" else -1.0
         x_in = abs(inner_x(leaves[side], WALK_Z - 0.6)) - 1.0
         box(f"Band-{side}", sorted((s * x_in, s * xb[side])), (BAND_Y0, DEPTH + 1.0), (WALK_Z - 0.6, WALK_Z + BAND_H),
             coll=cuts[side])
-        box(f"Lichtband-{side}", sorted((s * (xb[side] - 0.12), s * (xb[side] - 0.02))), (BAND_Y0, DEPTH),
-            (WALK_Z, WALK_Z + 0.05), mat=line_mat)
+        hall_cutter(f"Halle-{side}", cuts[side])
+        y_in, y_out = hall_span(xb[side] - 0.07, HALL_R - 0.07)  # die Linie laeuft in die Lichtlinie der Halle
+        for k, (ya, yb) in enumerate(((BAND_Y0, y_in), (y_out, DEPTH)), start=1):
+            box(f"Lichtband-{side}-{k}", sorted((s * (xb[side] - 0.12), s * (xb[side] - 0.02))), (ya, yb),
+                (WALK_Z, WALK_Z + 0.05), mat=line_mat)
     width = max(xb.values()) + 0.6
     walk_mat = material("Steg", cw["walk"], rough=0.3)
     ground_mat = material("Boden", cw["ground"], rough=0.25)
-    box("Steg", (-width, width), (WALK_Y0, DEPTH), (WALK_Z - 0.5, WALK_Z), mat=walk_mat)
+    walkway(width, walk_mat)
     front_plate(leaves, ground_mat)
     front_cover(leaves, leaf_mat, walk_mat)
 
-    # Nischen: fuenf Projekte, dann "Right now" in Patina-Licht
+    # Gebogene Galerie: sieben Bildtafeln auf der Hallenwand, jede mit eigenem Licht; "Right now" in Patina
+    hall_lines(line_mat, max(xb.values()))
+    for i, (theta, kind) in enumerate(PANELS, start=1):
+        curved_panel(i, theta, panel_mat)
+        if kind == "right-now":
+            panel_light(i, theta, PANEL_LIGHT, normalized(PATINA))
+        else:
+            panel_light(i, theta, PANEL_LIGHT, WARM)
     cams = dict(CAMERAS)
-    for i, (yc, side, hot) in enumerate(PROJECTS, start=1):
-        # alle Projekt-Nischen gleich hell: in jede kommt ein Bild (die hervorgehobene Nische mit 180 W war
-        # oben ueberbelichtet und strahlte aus der Nische heraus)
-        target = niche(i, yc, side, xb[side], cuts[side], panel_mat, 60, WARM)
-        if hot:
-            s = 1.0 if side == "R" else -1.0
-            cams["N2-nah"] = ((-s * (xb[side] - 1.4), yc - 6.5, EYE - 0.05), target, 30)
-    yc, side = RIGHT_NOW
-    niche(len(PROJECTS) + 1, yc, side, xb[side], cuts[side], panel_mat, 90, normalized(PATINA))
 
     for side, ob in walls.items():
         cut_with(ob, cuts[side])

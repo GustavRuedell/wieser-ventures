@@ -18,10 +18,10 @@ const overlays = [...document.querySelectorAll('[data-in]')].map((el) => ({
   from: Number(el.dataset.in),
   to: Number(el.dataset.out),
 }));
-// Schilder der Nischen (Text neben der Nische) mit ihrem Foto; k = Nummer der Nische ab 0
-const labels = [...document.querySelectorAll('.niche-label')].map((el) => ({
+// Schilder der Bilder in der Halle (Text neben dem Bild) mit ihrem Foto; k = Nummer des Bildes ab 0
+const labels = [...document.querySelectorAll('.step-label')].map((el) => ({
   el,
-  k: Number(el.dataset.niche) - 1,
+  k: Number(el.dataset.step) - 1,
   w: 0,
   h: 0,
 }));
@@ -36,11 +36,11 @@ const lerp = THREE.MathUtils.lerp;
 
 // ---------------------------------------------------------------- Tempo
 // Alle Stationen sind in Erzaehlzeit t (0..1) angegeben. PACE legt fest, wie viel Scrollweg (in Bildschirmhoehen,
-// vh) bis zu welcher Erzaehlzeit vergeht: Anflug bis in den Gang knapp 2, Galeriegang mit sechs Nischen, Schluss ins Licht.
+// vh) bis zu welcher Erzaehlzeit vergeht: Anflug bis in den Gang knapp 2, gebogene Galerie, Schluss ins Licht.
 const PACE = [
   [0, 0],
   [0.38, 198], // im Gang
-  [0.8, 851], // nach der letzten der sieben Nischen, das Licht beginnt
+  [0.8, 851], // aus der Halle zurueck im Gang, das Licht beginnt
   [1, 1077],
 ];
 const PACE_TOTAL = PACE[PACE.length - 1][1];
@@ -55,24 +55,28 @@ const storyTime = (s) => {
 };
 document.querySelector('.journey').style.height = `${PACE_TOTAL + 100}vh`;
 
-// ---------------------------------------------------------------- Galeriegang
-// Zwischen from und to geht die Kamera den Steg entlang wie ein Besucher: Vor jeder Nische wird sie langsamer
-// (dwell), dreht sich so, dass die Nische mittig im Bild steht, rueckt dabei etwas zur Gegenwand (shift) und
-// zoomt leicht heran (hfov), dann dreht sie sich wieder Richtung Licht. Abstaende in Metern vor/nach der Nische.
+// ---------------------------------------------------------------- Gebogene Galerie
+// Zwischen from und to geht die Kamera den Steg entlang in die runde Halle, bleibt kurz vor der Mitte stehen und
+// dreht sich einmal rechts herum: Bild fuer Bild gleitet die Rundung entlang vorbei, an jedem Bild dreht sich der
+// Blick langsamer (dwell). Danach zeigt sie wieder zum Licht und geht weiter. Winkel in Grad im Uhrzeigersinn ab
+// geradeaus (zum Licht), wie in szene.json (hall.panels[].theta).
 const GALLERY = {
   from: 0.38,
   to: 0.8,
   z0: -8, // Position am Anfang (wie Station N1-gang)
   z1: -70, // Position am Ende (Beginn der Schlussstrecke)
-  dwell: 2.6, // wie viel laenger die Kamera an einer Nische verweilt
-  dwellAt: 0.6, // verweilt kurz vor der Nische
-  dwellWidth: 1.8,
-  turnIn: [5, 1.6], // Drehung zur Nische zwischen 5 m und 1,6 m davor
-  turnOut: [-0.2, -3], // zurueck zum Licht zwischen 0,2 m und 3 m danach (sonst lange Blick auf leere Wand)
-  shift: 0.5,
+  walkIn: 0.2, // Anteil der Zeit fuer den Weg in die Halle
+  walkOut: 0.16, // Anteil fuer den Weg hinaus
+  orbit: 2, // die Kamera steht 2 m vor der Hallenmitte, in Blickrichtung: so rueckt sie jedem Bild etwas naeher
+  dwell: 4, // wie viel langsamer sich der Blick an einem Bild dreht
+  dwellWidth: 7, // Grad
+  ease: 2.5, // weicher Anfang und weiches Ende der Drehung
+  easeWidth: 14, // Grad
   hfov: 60,
-  portraitDrop: 0.8, // Hochformat: Blick 0,8 m unter die Nischenmitte, die Nische rueckt nach oben, darunter steht der Text
+  portraitDrop: 0.8, // Hochformat: Blick 0,8 m unter die Bildmitte, das Bild rueckt nach oben, darunter steht der Text
 };
+const wrap180 = (deg) => ((((deg + 180) % 360) + 360) % 360) - 180;
+const angleDist = (a, b) => Math.abs(wrap180(a - b));
 
 // ---------------------------------------------------------------- Lichtdramaturgie
 // Das Himmelslicht taucht auf, sobald man ins V fliegt, bleibt im Gang eine ruhige, klare Oeffnung
@@ -96,7 +100,7 @@ const LOOK = {
 };
 
 // ---------------------------------------------------------------- Gebackenes Licht
-// Die Beleuchtung kommt aus Cycles (3d/scripts/bake_web.py): Lichtkarte a = Himmel, Sonne, Nischen,
+// Die Beleuchtung kommt aus Cycles (3d/scripts/bake_web.py): Lichtkarte a = Himmel, Sonne, Bildlichter,
 // Lichtlinien; Lichtkarte b = Strahler am Ende, mit dem Scrollen eingeblendet. Die Karten sind in 8 Bit
 // verpackt (durch scale geteilt, sRGB-Kurve); die Grafikkarte entpackt sRGB, scale stellt die Helligkeit her.
 // Grundfarbe schwarz: Echtzeit-Licht fuegt nur noch Glanz hinzu, kein zweites Mal diffuses Licht.
@@ -217,7 +221,7 @@ async function start() {
 
   const heavenGain = { value: 0 };
   const bakedMats = {};
-  const inCorridor = new Set(['gang', 'nischen', 'steg']); // nur hier glaenzt der Strahler
+  const inCorridor = new Set(['gang', 'halle', 'steg']); // nur hier glaenzt der Strahler
   for (const [name, b] of Object.entries(data.baked)) {
     if (b.color) {
       // Der ferne Boden ist gleichmaessig hell: feste Farbe, aber derselbe Glanz wie der gebackene Boden
@@ -239,7 +243,7 @@ async function start() {
       inCorridor.has(name),
     );
   }
-  const panels = []; // Bildflaechen der Nischen: eigenes Material im Modell
+  const panels = []; // Bildtafeln der Halle: eigenes Material im Modell
   gltf.scene.traverse((o) => {
     if (!o.isMesh) return;
     if (o.material?.name?.startsWith('Bildflaeche')) panels.push(o);
@@ -251,30 +255,34 @@ async function start() {
     }
   });
 
-  // -------------------------------------------------------------- Fotos in den Nischen
-  // Jede Bildtafel zeigt ihr Foto (aus dem Schild der Nische, data-photo) im gebackenen Nischenlicht: oben unter der
-  // Lampe heller, unten weicher. Die Grundfarbe der grauen Tafel beim Backen ist 0.75 (szene.py, "Bildflaeche").
-  // Die Fotos laden erst nach dem Startbild; bis dahin bleibt die Tafel grau wie vorher.
+  // -------------------------------------------------------------- Fotos in der Halle
+  // Jede gebogene Bildtafel zeigt ihr Foto (aus ihrem Schild, data-photo) im gebackenen Licht der Halle: oben unter
+  // dem Bildlicht heller, unten weicher. Die Grundfarbe der grauen Tafel beim Backen ist 0.75 (szene.py,
+  // "Bildflaeche"). Die Fotos laden erst nach dem Startbild; bis dahin bleibt die Tafel grau.
+  const hall = data.hall;
+  const hallCenter = v3(hall.center); // Mitte der Halle auf Steghoehe
+  const yawOf = (v) => (THREE.MathUtils.radToDeg(Math.atan2(v.x - hallCenter.x, -(v.z - hallCenter.z))) + 360) % 360;
   const photoGain = { value: 1 / 0.75 };
   const photoMats = [];
   const blank = new THREE.DataTexture(new Uint8Array([225, 225, 223, 255]), 1, 1);
   blank.colorSpace = THREE.SRGBColorSpace;
   blank.channel = 1;
   blank.needsUpdate = true;
-  const nb = data.baked.nischen;
+  const hb = data.baked.halle;
   const photoMat = (k) => {
     photoMats[k] ??= bakedMaterial(
-      textures[nb.a.file],
-      nb.a.scale,
-      nb.b && { tex: textures[nb.b.file], scale: nb.b.scale },
-      Math.max(nb.rough, 0.6), // Fotoabzug: matt
+      textures[hb.a.file],
+      hb.a.scale,
+      hb.b && { tex: textures[hb.b.file], scale: hb.b.scale },
+      Math.max(hb.rough, 0.6), // Fotoabzug: matt
       heavenGain,
       true,
       { tex: blank, gain: photoGain },
     );
     return photoMats[k];
   };
-  // Die Vorderseiten der Tafeln (zum Gang hin) bekommen je Nische eigene Foto-UVs und ein eigenes Material;
+  // Die Vorderseiten der Tafeln (zur Hallenmitte) bekommen je Bild eigene Foto-UVs und ein eigenes Material:
+  // u laeuft mit dem Winkel um die Halle (im Uhrzeigersinn = fuer den Betrachter nach rechts), v mit der Hoehe.
   // Kanten und Rueckseite behalten das gebackene Grau.
   function setupPanels(mesh) {
     const geo = mesh.geometry;
@@ -284,43 +292,39 @@ async function start() {
     mesh.updateWorldMatrix(true, false);
     const normalMatrix = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
     const world = (i, v) => v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
-    const a = new THREE.Vector3();
-    const b = new THREE.Vector3();
+    const p = new THREE.Vector3();
     const c = new THREE.Vector3();
     const n = new THREE.Vector3();
-    const front = data.niches.map(() => []);
+    const radial = new THREE.Vector3();
+    const front = hall.panels.map(() => []);
     const rest = [];
     for (let t = 0; t < index.length; t += 3) {
       const tri = [index[t], index[t + 1], index[t + 2]];
-      world(tri[0], a);
-      world(tri[1], b);
-      world(tri[2], c);
-      const cx = (a.x + b.x + c.x) / 3;
-      const cz = (a.z + b.z + c.z) / 3;
+      c.set(0, 0, 0);
+      for (const i of tri) c.add(world(i, p));
+      c.divideScalar(3);
       n.fromBufferAttribute(nor, tri[0]).applyMatrix3(normalMatrix).normalize();
+      radial.set(c.x - hallCenter.x, 0, c.z - hallCenter.z).normalize();
+      const yaw = yawOf(c);
       let k = -1;
-      let best = 1.5;
-      data.niches.forEach((ni, j) => {
-        const d = Math.abs(ni.center[2] - cz);
-        if (Math.sign(ni.center[0]) === Math.sign(cx) && d < best) {
+      let best = hall.panel.half + 2;
+      hall.panels.forEach((panel, j) => {
+        const d = angleDist(yaw, panel.theta);
+        if (d < best) {
           best = d;
           k = j;
         }
       });
-      if (k >= 0 && n.x * Math.sign(cx) < -0.9) front[k].push(...tri);
+      if (k >= 0 && n.dot(radial) < -0.9) front[k].push(...tri);
       else rest.push(...tri);
     }
     const uv1 = new Float32Array(pos.count * 2);
+    const { half, bottom, top } = hall.panel;
     front.forEach((list, k) => {
-      if (!list.length) return;
-      const box = new THREE.Box3();
-      for (const i of list) box.expandByPoint(world(i, a));
-      const side = Math.sign(data.niches[k].center[0]);
       for (const i of list) {
-        world(i, a);
-        const u = (a.z - box.min.z) / (box.max.z - box.min.z);
-        uv1[i * 2] = side > 0 ? u : 1 - u; // von vorn gesehen von links nach rechts
-        uv1[i * 2 + 1] = (a.y - box.min.y) / (box.max.y - box.min.y);
+        world(i, p);
+        uv1[i * 2] = (wrap180(yawOf(p) - hall.panels[k].theta) + half) / (2 * half);
+        uv1[i * 2 + 1] = (p.y - bottom) / (top - bottom);
       }
     });
     geo.setAttribute('uv1', new THREE.BufferAttribute(uv1, 2));
@@ -411,77 +415,83 @@ async function start() {
     galleryFwd[1] = dirOf(KEYS.find((k) => k.t === GALLERY.to));
   }
 
-  // Galeriegang: Erzaehlzeit -> Position. An jeder Nische vergeht mehr Zeit pro Meter (die Kamera wird langsamer).
+  // Gebogene Galerie: Erzaehlzeit -> Weg hinein, eine Drehung, Weg hinaus. Die Drehung laeuft ueber eine Tabelle:
+  // an jedem Bild und am Anfang/Ende vergeht mehr Zeit pro Grad, der Blick wird dort langsamer.
   const galleryFwd = [new THREE.Vector3(0, 0, -1), new THREE.Vector3(0, 0, -1)];
-  const gallery = data.niches.map((n) => ({ x: n.center[0], y: n.center[1], z: n.center[2] }));
-  const walk = (() => {
-    const zs = [];
+  const panelHeight = (hall.panel.bottom + hall.panel.top) / 2;
+  const standZ = hallCenter.z - GALLERY.orbit; // hier beginnt und endet die Drehung (vor der Mitte, Blick zum Licht)
+  const turn = (() => {
+    const step = 0.25;
+    const as = [];
     const ts = [];
     let acc = 0;
-    for (let z = GALLERY.z0; z >= GALLERY.z1 - 1e-6; z -= 0.05) {
-      zs.push(z);
+    for (let a = 0; a <= 360 + 1e-6; a += step) {
+      as.push(a);
       ts.push(acc);
-      let w = 1;
-      for (const n of gallery) {
-        const d = (z - (n.z + GALLERY.dwellAt)) / GALLERY.dwellWidth;
-        w += GALLERY.dwell * Math.exp(-d * d);
-      }
-      acc += w * 0.05;
+      let w = 1 + GALLERY.ease * (Math.exp(-((a / GALLERY.easeWidth) ** 2)) + Math.exp(-(((a - 360) / GALLERY.easeWidth) ** 2)));
+      for (const p of hall.panels) w += GALLERY.dwell * Math.exp(-(((a - p.theta) / GALLERY.dwellWidth) ** 2));
+      acc += w * step;
     }
-    return { zs, ts: ts.map((v) => v / acc) };
+    return { as, ts: ts.map((v) => v / acc) };
   })();
-  function walkZ(u) {
-    const { zs, ts } = walk;
+  function turnAngle(s) {
+    const { as, ts } = turn;
     let lo = 0;
     let hi = ts.length - 1;
     while (hi - lo > 1) {
       const mid = (lo + hi) >> 1;
-      if (ts[mid] <= u) lo = mid;
+      if (ts[mid] <= s) lo = mid;
       else hi = mid;
     }
-    const f = clamp((u - ts[lo]) / Math.max(ts[hi] - ts[lo], 1e-9), 0, 1);
-    return lerp(zs[lo], zs[hi], f);
+    const f = clamp((s - ts[lo]) / Math.max(ts[hi] - ts[lo], 1e-9), 0, 1);
+    return lerp(as[lo], as[hi], f);
   }
-  // Erzaehlzeit, zu der die Kamera an Nische k verweilt (fuer Pruefbilder: wv.at(wv.nicheTime(0)))
-  function nicheTime(k) {
-    const z = gallery[k].z + GALLERY.dwellAt;
-    let lo = 0;
-    let hi = 1;
-    for (let i = 0; i < 40; i++) {
-      const mid = (lo + hi) / 2;
-      if (walkZ(mid) > z) lo = mid;
-      else hi = mid;
-    }
-    return GALLERY.from + ((lo + hi) / 2) * (GALLERY.to - GALLERY.from);
+  // Erzaehlzeit, zu der der Blick auf Bild k ruht (fuer Pruefbilder: wv.at(wv.panelTime(0)))
+  function panelTime(k) {
+    const { as, ts } = turn;
+    const i = Math.round((hall.panels[k].theta / 360) * (as.length - 1));
+    const u = GALLERY.walkIn + ts[i] * (1 - GALLERY.walkIn - GALLERY.walkOut);
+    return GALLERY.from + u * (GALLERY.to - GALLERY.from);
   }
   const fwd = new THREE.Vector3();
-  const toNiche = new THREE.Vector3();
   const lookAt = new THREE.Vector3();
-  const focus = { k: -1, h: 0 }; // welcher Nische die Kamera zugewandt ist und wie weit (fuer die Schilder)
+  const yawDir = new THREE.Vector3();
+  const hallDir = new THREE.Vector3();
+  const focus = { yaw: null }; // Blickrichtung in der Halle (Grad) oder null (fuer die Schilder)
+  // Blick aus der Drehposition zur Wand in Richtung yaw, auf Bildhoehe (im Hochformat etwas tiefer)
+  function hallLook(yaw) {
+    const r = THREE.MathUtils.degToRad(yaw);
+    const d = hall.radius - GALLERY.orbit;
+    const y = panelHeight - GALLERY.portraitDrop * portrait - data.eyeHeight;
+    return hallDir.set(Math.sin(r) * d, y, -Math.cos(r) * d).normalize();
+  }
   function galleryCamera(t) {
     const u = (t - GALLERY.from) / (GALLERY.to - GALLERY.from);
-    const z = walkZ(u);
-    let niche = null;
-    let h = 0; // 0 = geradeaus, 1 = ganz zur Nische gedreht
-    gallery.forEach((n, j) => {
-      const d = z - n.z; // Meter vor der Nische (positiv) bzw. danach (negativ)
-      const k =
-        smoothstep(GALLERY.turnIn[0], GALLERY.turnIn[1], d) * (1 - smoothstep(GALLERY.turnOut[0], GALLERY.turnOut[1], d));
-      if (k > h) {
-        h = k;
-        niche = n;
-        focus.k = j;
-      }
-    });
-    focus.h = h;
-    camera.position.set(niche ? -Math.sign(niche.x) * GALLERY.shift * h : 0, data.eyeHeight, z);
-    fwd.copy(galleryFwd[0]).lerp(galleryFwd[1], u).normalize();
-    if (niche) {
-      toNiche.set(niche.x, niche.y - GALLERY.portraitDrop * portrait, niche.z).sub(camera.position).normalize();
-      fwd.lerp(toNiche, h).normalize();
+    const a = GALLERY.walkIn;
+    const b = 1 - GALLERY.walkOut;
+    if (u < a) {
+      // hinein: bremst bis zum Stehen vor der Hallenmitte, der Blick senkt sich auf Bildhoehe
+      const s = u / a;
+      camera.position.set(0, data.eyeHeight, lerp(GALLERY.z0, standZ, 1 - (1 - s) * (1 - s)));
+      fwd.copy(galleryFwd[0]).lerp(hallLook(0), smoothstep(0.5, 1, s)).normalize();
+      applyFov(lerp(74, GALLERY.hfov, smoothstep(0.5, 1, s)));
+    } else if (u <= b) {
+      // einmal herum: die Kamera kreist dabei eng um die Mitte und rueckt so jedem Bild naeher
+      const yaw = turnAngle((u - a) / (b - a));
+      const r = THREE.MathUtils.degToRad(yaw);
+      yawDir.set(Math.sin(r), 0, -Math.cos(r));
+      camera.position.set(hallCenter.x + yawDir.x * GALLERY.orbit, data.eyeHeight, hallCenter.z + yawDir.z * GALLERY.orbit);
+      fwd.copy(hallLook(yaw));
+      applyFov(GALLERY.hfov);
+      focus.yaw = yaw;
+    } else {
+      // hinaus: faehrt langsam an und blickt wieder zum Licht
+      const s = (u - b) / (1 - b);
+      camera.position.set(0, data.eyeHeight, lerp(standZ, GALLERY.z1, s * s));
+      fwd.copy(hallLook(0)).lerp(galleryFwd[1], smoothstep(0, 0.5, s)).normalize();
+      applyFov(lerp(GALLERY.hfov, 74, smoothstep(0, 0.5, s)));
     }
     camera.lookAt(lookAt.copy(camera.position).add(fwd));
-    applyFov(lerp(74, GALLERY.hfov, h));
   }
 
   function applyFov(hfov) {
@@ -540,8 +550,7 @@ async function start() {
   let gapMesh = null; // Maske fuer das Startbild, entsteht nach den Spiegelungen (siehe unten)
   // view: feste Kamera {position, target, hfov} statt der Fahrt (zum Vergleich mit den Blender-Renders)
   function update(t, view) {
-    focus.k = -1;
-    focus.h = 0;
+    focus.yaw = null;
     if (view) {
       camera.position.copy(v3(view.position));
       camera.lookAt(v3(view.target));
@@ -591,24 +600,25 @@ async function start() {
     placeLabels();
   }
 
-  // -------------------------------------------------------------- Schilder an den Nischen
-  // Steht eine Nische im Blick, blendet ihr Text daneben ein wie ein Schild im Museum: rechts neben der Oeffnung,
-  // wenn dort Platz ist, sonst darunter; reicht auch das nicht (flaches Fenster), liegt es mit hellem Grund ueber
-  // dem unteren Rand der Nische. Die Lage folgt der Nische im Bild.
-  const NICHE_SIZE = [2.0, 2.2]; // Breite und Hoehe der Oeffnung wie NICHE_W, NICHE_H in szene.py
+  // -------------------------------------------------------------- Schilder an den Bildern
+  // Ruht der Blick auf einem Bild, blendet sein Text daneben ein wie ein Schild im Museum: rechts neben dem Bild auf
+  // der Wand, wenn dort Platz ist, sonst darunter; reicht auch das nicht (flaches Fenster), liegt es mit hellem Grund
+  // ueber dem unteren Bildrand. Die Lage folgt dem Bild, waehrend es vorbeigleitet.
+  const LABEL_FADE = [14, 6]; // Grad zwischen Blick und Bild: ab 14 blendet der Text ein, ab 6 ist er ganz da
   const corner = new THREE.Vector3();
   const labelEdge = () => clamp(innerWidth * 0.025, 16, 40); // Abstand zum Bildrand
-  const labelGap = () => clamp(innerWidth * 0.02, 16, 40); // Abstand zur Nische
-  // Art und Breite je Schild einmal pro Fenstergroesse festlegen, an der Stelle, an der die Kamera vor der Nische
-  // verweilt: So bricht der Text beim Vorbeigehen nicht neu um. Daneben (auf der Wand), wenn dort mindestens
+  const labelGap = () => clamp(innerWidth * 0.02, 16, 40); // Abstand zum Bild
+  // Art und Breite je Schild einmal pro Fenstergroesse festlegen, an der Stelle, an der der Blick auf dem Bild
+  // ruht: So bricht der Text beim Vorbeigleiten nicht neu um. Daneben (auf der Wand), wenn dort mindestens
   // 14rem Platz sind; sonst darunter als helles Schild, weil der Text dort ueber Lichtlinie und Steg laeuft.
   function layoutLabels() {
     const minSide = 14 * parseFloat(getComputedStyle(document.documentElement).fontSize);
     for (const l of labels) {
       l.el.style.width = '';
-      placeCamera(nicheTime(l.k));
+      if (!hall.panels[l.k]) continue;
+      placeCamera(panelTime(l.k));
       camera.updateMatrixWorld();
-      const r = nicheRect(data.niches[l.k]);
+      const r = panelRect(hall.panels[l.k]);
       const room = innerWidth - r.right - labelGap() - labelEdge();
       l.side = room >= minSide;
       if (l.side && room < l.el.offsetWidth) l.el.style.width = `${Math.floor(room)}px`;
@@ -617,12 +627,14 @@ async function start() {
       l.h = l.el.offsetHeight;
     }
   }
-  function nicheRect(n) {
-    const [x, y, z] = n.opening;
+  // Bildschirm-Rechteck einer gebogenen Tafel: Ecken und Mitte oben und unten
+  function panelRect(panel) {
+    const { radius, half, bottom, top } = hall.panel;
     const r = { left: Infinity, right: -Infinity, top: Infinity, bottom: -Infinity };
-    for (const dz of [-0.5, 0.5]) {
-      for (const dy of [-0.5, 0.5]) {
-        corner.set(x, y + dy * NICHE_SIZE[1], z + dz * NICHE_SIZE[0]).project(camera);
+    for (const da of [-half, 0, half]) {
+      const ang = THREE.MathUtils.degToRad(panel.theta + da);
+      for (const y of [bottom, top]) {
+        corner.set(hallCenter.x + Math.sin(ang) * radius, y, hallCenter.z - Math.cos(ang) * radius).project(camera);
         const sx = ((corner.x + 1) / 2) * innerWidth;
         const sy = ((1 - corner.y) / 2) * innerHeight;
         r.left = Math.min(r.left, sx);
@@ -637,19 +649,20 @@ async function start() {
     const edge = labelEdge();
     const gap = labelGap();
     for (const l of labels) {
-      const a = l.k === focus.k ? smoothstep(0.55, 0.95, focus.h) : 0;
+      const panel = hall.panels[l.k];
+      const a = focus.yaw === null || !panel ? 0 : smoothstep(LABEL_FADE[0], LABEL_FADE[1], angleDist(focus.yaw, panel.theta));
       l.el.style.opacity = a.toFixed(3);
       l.el.classList.toggle('is-on', a > 0.5);
       if (a <= 0) continue;
-      const r = nicheRect(data.niches[l.k]);
+      const r = panelRect(panel);
       let x;
       let y;
       if (l.side) {
-        x = r.right + gap; // haengt an der Nische, auch wenn sie noch halb ausserhalb des Bildes ist
+        x = r.right + gap; // haengt am Bild, auch wenn es noch halb ausserhalb des Bildschirms ist
         y = clamp((r.top + r.bottom) / 2 - l.h / 2, edge, innerHeight - edge - l.h);
       } else {
         x = clamp((r.left + r.right) / 2 - l.w / 2, edge, innerWidth - edge - l.w);
-        y = Math.min(r.bottom + gap, innerHeight - edge - l.h); // reicht der Platz nicht, ueber dem Nischenrand
+        y = Math.min(r.bottom + gap, innerHeight - edge - l.h); // reicht der Platz nicht, ueber dem Bildrand
       }
       const lift = reduceMotion.matches ? 0 : (1 - a) * 12;
       l.el.style.transform = `translate3d(${x.toFixed(1)}px, ${(y + lift).toFixed(1)}px, 0)`;
@@ -660,7 +673,7 @@ async function start() {
   // Die Szene wird einmal rundum aufgenommen und weichgezeichnet (PMREM): im Gang mit der hellen Oeffnung,
   // vor dem Zeichen mit Himmel, Boden und Blaettern. Darin glaenzen Steg, Waende und Boden wie in Blender
   // (gebacken wird nur das diffuse Licht, Glanz haengt vom Blickwinkel ab).
-  const glossInside = [bakedMats.steg, bakedMats.gang, bakedMats.nischen, ...photoMats].filter(Boolean);
+  const glossInside = [bakedMats.steg, bakedMats.gang, bakedMats.halle, ...photoMats].filter(Boolean);
   const pmrem = new THREE.PMREMGenerator(renderer);
   const capture = (t, position) => {
     update(t, data.cameras['A1-zeichen']); // nur der Lichtzustand zaehlt, die Fahrt ist noch nicht aufgebaut
@@ -795,7 +808,7 @@ async function start() {
   resize();
   loader.classList.add('is-done');
 
-  // Fotos der Nischen nach dem Startbild laden (gebraucht erst im Gang); steht die Seite still, neu zeichnen
+  // Fotos der Halle nach dem Startbild laden (gebraucht erst im Gang); steht die Seite still, neu zeichnen
   for (const l of labels) {
     const mat = photoMats[l.k];
     if (!mat || !l.el.dataset.photo) continue;
@@ -827,13 +840,13 @@ async function start() {
       aura,
       scene,
       heavenGain,
-      niches: data.niches,
+      hall,
       cams: data.cameras,
       composer,
       camera,
       gltf,
       gapMesh,
-      nicheTime,
+      panelTime,
       photoGain,
       photoMats,
     });

@@ -4,7 +4,7 @@ Exportiert die Szene fuer die Website.
 Baut die Szene aus szene.py (Farbfassung "umgebung": weisse Blaetter, Himmel und Boden in Patina) und schreibt
   website/assets/szene.glb   Geometrie und Materialien (ohne Lichter, Kameras, Dunst und Lichtflaeche -
                              die macht die Website selbst, damit sie mit dem Scrollen wachsen koennen)
-  website/assets/szene.json  Kamerastationen, Nischen, Lichtpositionen und Farben in three.js-Koordinaten
+  website/assets/szene.json  Kamerastationen, runde Halle mit Bildtafeln, Lichtpositionen und Farben (three.js)
 
 Aufruf (PowerShell, im Projektordner):
   & "C:/Program Files/Blender Foundation/Blender 5.3/blender.exe" --background --factory-startup `
@@ -37,25 +37,26 @@ def to_hex(rgb_linear):
     return "#" + "".join(f"{round(enc(c) * 255):02x}" for c in rgb_linear)
 
 
-def niche_data(leaves):
+def hall_data(leaves):
+    """Runde Halle (gebogene Galerie) fuer die Website. Winkel theta in Grad im Uhrzeigersinn ab geradeaus (zum
+    Licht); in three.js zeigt Richtung theta nach (sin theta, 0, -cos theta)."""
     xb = {side: abs(szene.inner_x(leaves[side], szene.WALK_Z + szene.BAND_H)) for side in leaves}
-    items = [(yc, side, hot, "project") for yc, side, hot in szene.PROJECTS]
-    items.append((szene.RIGHT_NOW[0], szene.RIGHT_NOW[1], False, "right-now"))
-    out = []
-    for i, (yc, side, hot, kind) in enumerate(items, start=1):
-        s = 1.0 if side == "R" else -1.0
-        x_mid = s * (xb[side] + szene.NICHE_D / 2)
-        z0 = szene.WALK_Z + szene.NICHE_Z
-        out.append({
-            "id": i,
-            "kind": kind,
-            "side": side,
-            "hot": hot,
-            "center": to_three((x_mid, yc, z0 + szene.NICHE_H / 2)),
-            "light": to_three((x_mid, yc, z0 + szene.NICHE_H - 0.15)),
-            "opening": to_three((s * xb[side], yc, z0 + szene.NICHE_H / 2)),
-        })
-    return out, xb
+    r_panel = szene.HALL_R - szene.PANEL_GAP - 0.03   # Vorderseite der Tafeln
+    hall = {
+        "center": to_three((0.0, szene.HALL_Y, szene.WALK_Z)),
+        "radius": szene.HALL_R,
+        "height": szene.HALL_H,
+        "opening": round(math.degrees(math.asin(max(xb.values()) / szene.HALL_R)), 2),  # halber Winkel des Durchgangs
+        "panel": {
+            "radius": round(r_panel, 3),
+            "width": szene.PANEL_W,
+            "half": round(math.degrees(szene.PANEL_W / 2 / r_panel), 3),  # halber Bogenwinkel einer Tafel
+            "bottom": szene.WALK_Z + szene.PANEL_Z,
+            "top": round(szene.WALK_Z + szene.PANEL_Z + szene.PANEL_H, 3),
+        },
+        "panels": [{"id": i, "kind": kind, "theta": theta} for i, (theta, kind) in enumerate(szene.PANELS, start=1)],
+    }
+    return hall, xb
 
 
 def front_gap(leaves, depth=-0.05, margin=0.03, step=0.25):
@@ -107,7 +108,7 @@ def main():
 
 def write_json(cw, cam_data, extra=None):
     leaves = szene.read_leaves()
-    niches, xb = niche_data(leaves)
+    hall, xb = hall_data(leaves)
     sun_rot = (math.radians(25), math.radians(12))
     a, b = sun_rot
     sun_dir = (-math.cos(a) * math.sin(b), math.sin(a), -math.cos(a) * math.cos(b))  # Richtung, in die das Licht faellt
@@ -130,7 +131,7 @@ def write_json(cw, cam_data, extra=None):
         "lightWall": to_three((0.0, szene.LIGHT_WALL_Y, szene.WALK_Z + 6.0)),
         "lightSpot": to_three((0.0, szene.DEPTH + 16.0, szene.WALK_Z + 9.0)),
         "cameras": cam_data,
-        "niches": niches,
+        "hall": hall,
         "frontGap": front_gap(leaves),
         **(extra or {}),
     }

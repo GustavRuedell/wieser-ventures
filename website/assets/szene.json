@@ -81,6 +81,45 @@
       ],
       "hfov": 73.74
     },
+    "H1-halle": {
+      "position": [
+        0.0,
+        8.7,
+        -29.0
+      ],
+      "target": [
+        0.0,
+        8.961,
+        -38.997
+      ],
+      "hfov": 78.58
+    },
+    "H2-bild": {
+      "position": [
+        2.0,
+        8.7,
+        -42.0
+      ],
+      "target": [
+        11.98,
+        9.327,
+        -42.0
+      ],
+      "hfov": 60.28
+    },
+    "H3-wand": {
+      "position": [
+        -1.4,
+        8.7,
+        -40.6
+      ],
+      "target": [
+        -10.285,
+        9.214,
+        -45.159
+      ],
+      "hfov": 78.58
+    },
     "N1-gang": {
       "position": [
         0.0,
@@ -108,155 +147,60 @@
       "hfov": 69.39
     }
   },
-  "niches": [
-    {
-      "id": 1,
-      "kind": "project",
-      "side": "L",
-      "hot": false,
-      "center": [
-        -4.134,
-        8.8,
-        -16.0
-      ],
-      "light": [
-        -4.134,
-        9.75,
-        -16.0
-      ],
-      "opening": [
-        -3.634,
-        8.8,
-        -16.0
-      ]
+  "hall": {
+    "center": [
+      0.0,
+      7.0,
+      -42.0
+    ],
+    "radius": 9.0,
+    "height": 5.0,
+    "opening": 23.81,
+    "panel": {
+      "radius": 8.93,
+      "width": 2.8,
+      "half": 8.983,
+      "bottom": 7.6,
+      "top": 10.68
     },
-    {
-      "id": 2,
-      "kind": "project",
-      "side": "R",
-      "hot": false,
-      "center": [
-        4.134,
-        8.8,
-        -24.0
-      ],
-      "light": [
-        4.134,
-        9.75,
-        -24.0
-      ],
-      "opening": [
-        3.634,
-        8.8,
-        -24.0
-      ]
-    },
-    {
-      "id": 3,
-      "kind": "project",
-      "side": "L",
-      "hot": false,
-      "center": [
-        -4.134,
-        8.8,
-        -32.0
-      ],
-      "light": [
-        -4.134,
-        9.75,
-        -32.0
-      ],
-      "opening": [
-        -3.634,
-        8.8,
-        -32.0
-      ]
-    },
-    {
-      "id": 4,
-      "kind": "project",
-      "side": "R",
-      "hot": false,
-      "center": [
-        4.134,
-        8.8,
-        -40.0
-      ],
-      "light": [
-        4.134,
-        9.75,
-        -40.0
-      ],
-      "opening": [
-        3.634,
-        8.8,
-        -40.0
-      ]
-    },
-    {
-      "id": 5,
-      "kind": "project",
-      "side": "L",
-      "hot": false,
-      "center": [
-        -4.134,
-        8.8,
-        -48.0
-      ],
-      "light": [
-        -4.134,
-        9.75,
-        -48.0
-      ],
-      "opening": [
-        -3.634,
-        8.8,
-        -48.0
-      ]
-    },
-    {
-      "id": 6,
-      "kind": "project",
-      "side": "R",
-      "hot": false,
-      "center": [
-        4.134,
-        8.8,
-        -56.0
-      ],
-      "light": [
-        4.134,
-        9.75,
-        -56.0
-      ],
-      "opening": [
-        3.634,
-        8.8,
-        -56.0
-      ]
-    },
-    {
-      "id": 7,
-      "kind": "right-now",
-      "side": "L",
-      "hot": false,
-      "center": [
-        -4.134,
-        8.8,
-        -64.0
-      ],
-      "light": [
-        -4.134,
-        9.75,
-        -64.0
-      ],
-      "opening": [
-        -3.634,
-        8.8,
-        -64.0
-      ]
-    }
-  ],
+    "panels": [
+      {
+        "id": 1,
+        "kind": "project",
+        "theta": 54.0
+      },
+      {
+        "id": 2,
+        "kind": "project",
+        "theta": 90.0
+      },
+      {
+        "id": 3,
+        "kind": "project",
+        "theta": 126.0
+      },
+      {
+        "id": 4,
+        "kind": "project",
+        "theta": 216.0
+      },
+      {
+        "id": 5,
+        "kind": "project",
+        "theta": 252.0
+      },
+      {
+        "id": 6,
+        "kind": "project",
+        "theta": 288.0
+      },
+      {
+        "id": 7,
+        "kind": "right-now",
+        "theta": 324.0
+      }
+    ]
+  },
   "frontGap": {
     "depth": 0.05,
     "rows": [
@@ -1004,17 +948,6 @@
         "scale": 0.75
       }
     },
-    "nischen": {
-      "rough": 0.45,
-      "a": {
-        "file": "assets/licht/nischen-a.webp",
-        "scale": 9.125
-      },
-      "b": {
-        "file": "assets/licht/nischen-b.webp",
-        "scale": 0.125
-      }
-    },
     "huelle": {
       "rough": 0.45,
       "a": {
@@ -1049,6 +982,17 @@
       "a": {
         "file": "assets/licht/boden-a.webp",
         "scale": 0.25
+      }
+    },
+    "halle": {
+      "rough": 0.45,
+      "a": {
+        "file": "assets/licht/halle-a.webp",
+        "scale": 4.625
+      },
+      "b": {
+        "file": "assets/licht/halle-b.webp",
+        "scale": 0.125
       }
     }
   }
