@@ -11,7 +11,7 @@ Schritte (jeder in einem eigenen Blender-Lauf, damit keiner an ein Zeitlimit sto
   export   entrauschen, als WebP fuer die Website verpacken, GLB und Szenendaten schreiben
 
 Backobjekte:
-  gang     Galerieband und Abschluss am Eingang (nah an der Kamera: feine Aufloesung)
+  gang     Galerieband (nah an der Kamera: feine Aufloesung)
   nischen  Innenflaechen der Nischen und Bildflaechen (eigene Karte, sehr fein, viel hellere Werte)
   huelle   alle uebrigen Flaechen der beiden Blaetter
   steg     Steg und Steg ins Licht
@@ -189,15 +189,20 @@ def prepare():
         return (abs(c.x) <= x_gang and szene.WALK_Z - 1.0 <= c.z <= szene.WALK_Z + szene.BAND_H + 0.3
                 and szene.BAND_Y0 - 0.3 <= c.y <= szene.DEPTH + 0.3 and not in_niche(f))
 
-    gang, nischen, huelle = [], [], []
-    for side in ("L", "R"):
-        src = bpy.data.objects[f"Blatt-{side}"]
-        gang.append(part_of(src, f"Gang-{side}", in_gang))
-        nischen.append(part_of(src, f"Nischen-{side}", in_niche))
-        huelle.append(part_of(src, f"Huelle-{side}", lambda f: not in_gang(f) and not in_niche(f)))
-        bpy.data.objects.remove(src, do_unlink=True)
+    # Beide Blaetter samt Fuellung unter dem Steg sind ein einziges Netz ("Blatt"), die Vorderseite eine einzige Flaeche
+    # (samt der weissen Lippe vorn). Nie zu sehen sind die Oberseite der Fuellung unter dem Steg und die Rueckwand der
+    # Lippe: sie bleiben ungebacken.
+    def hidden(f):
+        c = f.calc_center_median()
+        return ((f.normal.z > 0.9 and abs(c.z - szene.FILL_Z) < 0.02 and c.y > szene.LIP_Y + 0.01)
+                or (f.normal.y > 0.9 and abs(c.y - szene.LIP_Y) < 0.01 and c.z < szene.WALK_Z))
+
+    src = bpy.data.objects["Blatt"]
+    gang = [part_of(src, "Gang", lambda f: in_gang(f) and not hidden(f))]
+    nischen = [part_of(src, "Nischen", in_niche)]
+    huelle = [part_of(src, "Huelle", lambda f: not in_gang(f) and not in_niche(f) and not hidden(f))]
+    bpy.data.objects.remove(src, do_unlink=True)
     nischen += [o for o in bpy.data.objects if o.name.startswith("Bild-")]
-    gang.append(bpy.data.objects["Eingang-Abschluss"])
 
     # Die Unterseite des Stegs sieht man nie: weglassen spart die halbe Lichtkarte
     steg = []
@@ -205,13 +210,6 @@ def prepare():
         src = bpy.data.objects[name]
         steg.append(part_of(src, f"{name}-teil", lambda f: f.normal.z > -0.5))
         bpy.data.objects.remove(src, do_unlink=True)
-
-    # Weisse Platte vorn unter dem Steg: die Vorderseite backt mit der Huelle (gleiche Lichtkarte wie die Vorderseite
-    # der Blaetter, keine sichtbare Naht), die Oberseite mit dem Steg (er reicht so bis zur Vorderkante)
-    plate = bpy.data.objects["Front-Platte"]
-    huelle.append(part_of(plate, "Platte-vorn", lambda f: f.normal.y < -0.9))
-    steg.append(part_of(plate, "Platte-oben", lambda f: f.normal.y >= -0.9))
-    bpy.data.objects.remove(plate, do_unlink=True)
 
     near, _far = split_ground()
     objs = {

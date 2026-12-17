@@ -56,6 +56,8 @@ WALK_Z = 7.0          # Hoehe des Stegs; der Spalt ist dort gut 4 m breit
 WALK_Y0 = 0.5         # Steg beginnt knapp hinter der Front
 BAND_Y0 = 2.0         # Galerieband beginnt hinter 2 m starker Kante, damit die Logo-Form vorn intakt bleibt
 BAND_H = 3.6          # Hoehe der senkrechten Galeriewand ueber dem Steg
+FILL_Z = WALK_Z - 0.7  # Oberkante der Fuellung zwischen den Blaettern unter dem Steg (der Steg ist 0,5 m dick, die Schnittkoerper reichen 0,6 m unter ihn)
+LIP_Y = WALK_Y0       # Tiefe der Lippe vorn: so weit reicht die Fuellung bis zur Stegoberkante, davor steht die Figur geschlossen
 NICHE_MARGIN = (0.25, 0.25, 0.30)   # Rand zwischen Foto und Nischenoeffnung: seitlich, unten, oben
 NICHE_REF_LAMP = 1.28               # Lampenflaeche der Standardnische (Tiefe 1,0 x 0,8, Breite 2,0 - 0,4) = 60 W
 
@@ -373,25 +375,112 @@ def quad(name, x0, x1, y, z0, z1, mat):
     return mesh_object(name, bm, mat)
 
 
-def leaf_prism(name, poly, mat):
-    """Blattform entlang Y zur Wand hochziehen (mit Ringen fuer saubere Schattierung)."""
+def leaf_chains(leaves):
+    """Die Umrisse beider Blaetter als vier Ketten von der gemeinsamen Spitze (0, 0) nach oben: aussen und innen je Blatt.
+    Der Umriss des linken Blatts laeuft von der Spitze erst aussen hoch, der des rechten erst innen."""
+    left, right = leaves["L"], leaves["R"]
+    top = max(range(len(left)), key=lambda i: left[i][1])
+    if (max(range(len(right)), key=lambda i: right[i][1]) != top or math.hypot(*left[0]) > 1e-6
+            or math.hypot(*right[0]) > 1e-6):
+        raise RuntimeError("Die Blattumrisse haben nicht die erwartete Form (Spitze in Punkt 0, gleicher oberster Punkt)")
+    l_out = left[:top + 1]
+    l_in = list(reversed(left[top:] + [left[0]]))
+    r_in = right[:top + 1]
+    r_out = list(reversed(right[top:] + [right[0]]))
+    return l_out, l_in, r_in, r_out
+
+
+def with_points_at(chain, heights):
+    """Kette (von unten nach oben) mit zusaetzlichen Punkten genau auf den Kanten bei den Hoehen heights."""
+    out = [chain[0]]
+    for a, b in zip(chain, chain[1:]):
+        for z in sorted(heights):
+            if a[1] + 1e-9 < z < b[1] - 1e-9:
+                t = (z - a[1]) / (b[1] - a[1])
+                out.append((a[0] + t * (b[0] - a[0]), z))
+        out.append(b)
+    return out
+
+
+def height_index(chain, z):
+    return next(i for i, p in enumerate(chain) if abs(p[1] - z) < 1e-9)
+
+
+def body_outline(chains, z_notch):
+    """Umriss der ganzen Figur (im Uhrzeigersinn, ab der Spitze): beide Blaetter, zwischen ihnen auf Hoehe z_notch
+    durch eine waagrechte Strecke verbunden. Darunter ist die Figur voll, darueber liegt das V."""
+    l_out, l_in, r_in, r_out = chains
+    il = height_index(l_in, z_notch)
+    ir = height_index(r_in, z_notch)
+    return l_out + l_in[il:-1][::-1] + r_in[ir:-1] + [r_in[-1]] + r_out[1:-1][::-1]
+
+
+def figure_prism(name, leaves, mat):
+    """Beide Blaetter und die Fuellung zwischen ihnen unter dem Steg als EIN geschlossener Koerper, entlang Y hochgezogen
+    (mit Ringen fuer saubere Schattierung). Von vorn ist es eine einzige Figur ohne Naht, Platte oder Spalt: Unter dem
+    Steg fuellt die Figur das V bis FILL_Z, in den ersten LIP_Y Metern bis zur Stegoberkante (die Lippe vorn). Die
+    Kantenrundung sitzt nur dort, wo die Figur aussen eine Kante hat (Rand der Vorderseite und Rueckseite, oberste Spitzen)."""
+    l_out, l_in, r_in, r_out = leaf_chains(leaves)
+    heights = (FILL_Z, WALK_Z)
+    chains = (l_out, with_points_at(l_in, heights), with_points_at(r_in, heights), r_out)
+    lip = body_outline(chains, WALK_Z)
+    fill = body_outline(chains, FILL_Z)
     bm = bmesh.new()
-    steps = max(1, round(DEPTH / RING))
-    rings = [[bm.verts.new((x, DEPTH * k / steps, z)) for x, z in poly] for k in range(steps + 1)]
-    bm.faces.new(rings[0])
-    bm.faces.new(list(reversed(rings[-1])))
-    n = len(poly)
-    for a, b in zip(rings, rings[1:]):
-        for i in range(n):
-            j = (i + 1) % n
+    cache = {}
+
+    def ring(y, outline):
+        verts = []
+        for x, z in outline:
+            key = (round(y, 6), round(x, 6), round(z, 6))
+            if key not in cache:
+                cache[key] = bm.verts.new((x, y, z))
+            verts.append(cache[key])
+        return verts
+
+    def sweep(a, b):
+        for i in range(len(a)):
+            j = (i + 1) % len(a)
             bm.faces.new((a[i], a[j], b[j], b[i]))
+
+    steps = max(1, round(DEPTH / RING))
+    front = ring(0.0, lip)
+    lip_end = ring(LIP_Y, lip)
+    bm.faces.new(front)
+    sweep(front, lip_end)
+    # Rueckwand der Lippe: die Flaeche zwischen Lippen- und Fuellumriss (der Steg liegt davor und verdeckt sie)
+    il_f, il_l = height_index(chains[1], FILL_Z), height_index(chains[1], WALK_Z)
+    ir_f, ir_l = height_index(chains[2], FILL_Z), height_index(chains[2], WALK_Z)
+    bm.faces.new(ring(LIP_Y, chains[1][il_f:il_l + 1] + chains[2][ir_f:ir_l + 1][::-1]))
+    prev = ring(LIP_Y, fill)
+    for k in range(1, steps + 1):
+        cur = ring(DEPTH * k / steps, fill)
+        sweep(prev, cur)
+        prev = cur
+    bm.faces.new(list(reversed(prev)))
     make_outward(bm)
-    ob = mesh_object(name, bm, mat)
+
+    tops = {(round(p[0], 6), round(p[1], 6)) for p in (l_out[-1], r_in[-1])}
+
+    def weight(e):
+        a, b = e.verts
+        if abs(a.co.y) < 1e-9 and abs(b.co.y) < 1e-9:
+            return 1.0  # Rand der Vorderseite
+        if abs(a.co.y - DEPTH) < 1e-9 and abs(b.co.y - DEPTH) < 1e-9:
+            return 1.0  # Rand der Rueckseite
+        ka, kb = (round(a.co.x, 6), round(a.co.z, 6)), (round(b.co.x, 6), round(b.co.z, 6))
+        return 1.0 if ka == kb and ka in tops else 0.0  # oberste Spitze jedes Blatts
+
+    weights = [weight(e) for e in bm.edges]
+    me = bpy.data.meshes.new(name)
+    bm.to_mesh(me)
+    bm.free()
+    me.attributes.new("bevel_weight_edge", "FLOAT", "EDGE").data.foreach_set("value", weights)
+    me.materials.append(mat)
+    ob = link(bpy.data.objects.new(name, me))
     bev = ob.modifiers.new("Kante", "BEVEL")
     bev.width = BEVEL
     bev.segments = 4
-    bev.limit_method = "ANGLE"
-    bev.angle_limit = math.radians(30)
+    bev.limit_method = "WEIGHT"
     return ob
 
 
@@ -403,7 +492,10 @@ def cut_with(ob, coll):
     b.collection = coll
 
 
-def apply_and_smooth(ob, angle_deg=35):
+def apply_and_smooth(ob, angle_deg=35, flat_walls=()):
+    """Modifier anwenden und weich schattieren. flat_walls: X-Lagen senkrechter Wandebenen (Galeriewand), die flach
+    schattiert werden: Sonst verlaufen die Normalen vom verrundeten Rand hinten ueber die ganze lange Wandflaeche, und der
+    Strahler im Browser spiegelt sich dort breit und hell statt nur am Rand."""
     dg = bpy.context.evaluated_depsgraph_get()
     me = bpy.data.meshes.new_from_object(ob.evaluated_get(dg))
     old = ob.data
@@ -417,6 +509,9 @@ def apply_and_smooth(ob, angle_deg=35):
         f.smooth = True
     for e in bm.edges:
         e.smooth = len(e.link_faces) == 2 and e.calc_face_angle(0.0) < limit
+    for f in bm.faces:
+        if abs(f.normal.x) > 0.9999 and any(abs(abs(f.calc_center_median().x) - x) < 1e-3 for x in flat_walls):
+            f.smooth = False
     bm.to_mesh(ob.data)
     bm.free()
 
@@ -483,60 +578,6 @@ def niche(i, n, xw, cut_coll, panel_mat):
         add_area(f"Nischenlicht-{i}-unten", (s * (xw + d / 2), yc, nz + 0.04), (math.pi, 0.0, 0.0),
                  round(n["energy"] * 0.3, 1), color, d * 0.8, w - 0.4)
     return Vector((s * (xw + 0.6), yc, nz + h / 2))
-
-
-def front_plate(leaves, mat):
-    """Schliesst den dunklen Spalt unter dem Steg am Eingang, in Bodenfarbe: von vorn wirkt die Flaeche
-    wie Untergrund, die Logo-Form bleibt unberuehrt."""
-    zs = [0.3 + (WALK_Z - 0.8) * k / 20 for k in range(21)]
-    poly = [(inner_x(leaves["L"], z) - 0.15, z) for z in zs] + [(inner_x(leaves["R"], z) + 0.15, z) for z in reversed(zs)]
-    bm = bmesh.new()
-    front = [bm.verts.new((x, 1.0, z)) for x, z in poly]
-    back = [bm.verts.new((x, 1.6, z)) for x, z in poly]
-    bm.faces.new(front)
-    bm.faces.new(list(reversed(back)))
-    for i in range(len(poly)):
-        j = (i + 1) % len(poly)
-        bm.faces.new((front[i], front[j], back[j], back[i]))
-    make_outward(bm)
-    return mesh_object("Eingang-Abschluss", bm, mat)
-
-
-def front_cover(leaves, face_mat, top_mat):
-    """Weisse Platte vorn unter dem Steg, buendig mit der Vorderseite der Blaetter: schliesst den Hohlraum unter dem
-    Steg. Sie ueberdeckt auch die Kantenrundung der Blaetter unter Steghoehe, so wirken Blaetter und Platte wie eine
-    Flaeche. Die Oberseite (Stegfarbe) setzt den Steg bis zur Vorderkante fort."""
-    def edge(side, z):
-        poly = leaves[side]
-        x = inner_x(poly, z)
-        z0, z1 = max(0.0, z - 0.05), min(WALK_Z, z + 0.05)
-        slope = (inner_x(poly, z1) - inner_x(poly, z0)) / (z1 - z0)
-        w = BEVEL * math.sqrt(1.0 + slope * slope) + 0.02      # waagrechte Breite der Rundung
-        w = min(w, 0.5 * abs(outer_x(poly, z) - x))             # nie ueber die Aussenkante hinaus
-        return x - w if side == "L" else x + w
-
-    zs = [WALK_Z * k / 56 for k in range(57)]
-    # unten an der Spitze treffen sich beide Kanten in einem Punkt: dort nur einmal
-    outline = [(edge("L", z), z) for z in zs] + [(edge("R", z), z) for z in reversed(zs[1:])]
-    bm = bmesh.new()
-    # 5 mm vor der Vorderseite der Blaetter: wo die Platte die Blattflaeche ueberlappt, laegen beide sonst in einer
-    # Ebene, verdeckten sich beim Backen gegenseitig und bekaemen dort eine dunkle Naht
-    front = [bm.verts.new((x, -0.005, z)) for x, z in outline]
-    back = [bm.verts.new((x, WALK_Y0, z)) for x, z in outline]
-    bm.faces.new(front)
-    bm.faces.new(list(reversed(back)))
-    for i in range(len(outline)):
-        j = (i + 1) % len(outline)
-        bm.faces.new((front[i], front[j], back[j], back[i]))
-    make_outward(bm)
-    for f in bm.faces:
-        f.material_index = 0 if f.normal.y < -0.9 else 1   # Vorderseite weiss, Rest in Stegfarbe
-    me = bpy.data.meshes.new("Front-Platte")
-    bm.to_mesh(me)
-    bm.free()
-    me.materials.append(face_mat)
-    me.materials.append(top_mat)
-    return link(bpy.data.objects.new("Front-Platte", me))
 
 
 def heaven_light(walk_mat):
@@ -622,12 +663,14 @@ def build_scene(cw):
     clear_scene()
     leaves = read_leaves()
     leaf_mat = material("Blatt", cw["leaf"], rough=0.45)
+    walk_mat = material("Steg", cw["walk"], rough=0.3)
     panel_mat = material("Bildflaeche", (0.75, 0.75, 0.74), rough=0.8)
     line_mat = material("Lichtlinie", (0.0, 0.0, 0.0), rough=1.0, emission=cw["line"], strength=4.0)
 
-    walls = {side: leaf_prism(f"Blatt-{side}", poly, leaf_mat) for side, poly in leaves.items()}
+    # Beide Blaetter und die Fuellung unter dem Steg sind ein einziger Koerper: von vorn eine Figur ohne Naht
+    body = figure_prism("Blatt", leaves, leaf_mat)
     cuts = {}
-    for side in walls:
+    for side in leaves:
         c = bpy.data.collections.new(f"Schnitt-{side}")
         bpy.context.scene.collection.children.link(c)
         cuts[side] = c
@@ -642,20 +685,17 @@ def build_scene(cw):
         box(f"Lichtband-{side}", sorted((s * (xb[side] - 0.12), s * (xb[side] - 0.02))), (BAND_Y0, DEPTH),
             (WALK_Z, WALK_Z + 0.05), mat=line_mat)
     width = max(xb.values()) + 0.6
-    walk_mat = material("Steg", cw["walk"], rough=0.3)
     ground_mat = material("Boden", cw["ground"], rough=0.25)
     box("Steg", (-width, width), (WALK_Y0, DEPTH), (WALK_Z - 0.5, WALK_Z), mat=walk_mat)
-    front_plate(leaves, ground_mat)
-    front_cover(leaves, leaf_mat, walk_mat)
 
     # Nischen: sechs Schritte, dann "Right now" in Patina-Licht (Form, Lage und Lampenstaerke stehen in NICHES)
     cams = dict(CAMERAS)
     for i, n in enumerate(NICHES, start=1):
         niche(i, n, xb[n["side"]], cuts[n["side"]], panel_mat)
 
-    for side, ob in walls.items():
-        cut_with(ob, cuts[side])
-        apply_and_smooth(ob)
+    for side in leaves:
+        cut_with(body, cuts[side])
+    apply_and_smooth(body, flat_walls=list(xb.values()))
     for c in cuts.values():
         for ob in list(c.objects):
             bpy.data.objects.remove(ob, do_unlink=True)
