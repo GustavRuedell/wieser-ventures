@@ -70,16 +70,19 @@ function monotoneCubic(xs, ys, flat = false) {
 
 // ---------------------------------------------------------------- Tempo
 // Alle Stationen sind in Erzaehlzeit t (0..1) angegeben. PACE legt fest, wie viel Scrollweg (in Bildschirmhoehen,
-// vh) bis zu welcher Erzaehlzeit vergeht: Anflug bis in den Gang knapp 2, Galeriegang mit sechs Nischen, Schluss ins Licht.
+// vh) bis zu welcher Erzaehlzeit vergeht: Anflug bis in den Gang gut 1, Galeriegang mit sechs Nischen, Schluss ins Licht.
+// Im Anflug (bis 0.38) ist t nicht linear im Scrollweg: Wie schnell die Kamera dort fliegt, steht in buildApproach.
 const PACE = [
   [0, 0],
-  [0.38, 198], // im Gang
-  [0.8, 851], // nach der letzten der sieben Nischen, das Licht beginnt
-  [1, 1077],
+  [0.38, 135], // im Gang (Anflug vorher 198)
+  [0.8, 788], // nach der letzten der sieben Nischen, das Licht beginnt
+  [1, 1014],
 ];
 const PACE_TOTAL = PACE[PACE.length - 1][1];
+let approachTime = null; // Scrollweg (vh) im Anflug -> Erzaehlzeit, gesetzt von buildApproach
 const storyTime = (s) => {
   const v = clamp(s, 0, 1) * PACE_TOTAL;
+  if (approachTime && v <= PACE[1][1]) return approachTime(v);
   for (let i = 1; i < PACE.length; i++) {
     const [t0, v0] = PACE[i - 1];
     const [t1, v1] = PACE[i];
@@ -447,13 +450,30 @@ async function start() {
     buildApproach();
   }
 
-  // Anflug bis zum Galeriegang: Die Stationen (KEYS) legen die Bahn fest, das Tempo darauf ist ein weicher Verlauf ueber
-  // den Scrollweg - schnell beim Anflug, dann immer ruhiger bis zum Gehtempo im Galeriegang. Vorher bekam jeder
-  // Abschnitt zwischen zwei Stationen sein eigenes Tempo: an der Station sprang die Geschwindigkeit (Anflug 2,9 auf
-  // 0,4 m je Bildschirmhoehe Scroll, vor dem Gang 0,4 auf 0,25, am Gang-Anfang 0,38 auf 0,19), und das Blickfeld
-  // blieb an jeder Station kurz stehen. Jetzt laufen Tempo, Blickfeld und Blickrichtung stetig.
+  // Anflug bis zum Galeriegang. Die Kamera fliegt in der Mitte (x = 0) von z = 205 bis in den Gang, s = Strecke seit dem
+  // Start in m. Hoehe, Neigung und Blickfeld sind glatte Kurven ueber s (monotone kubische Interpolation durch
+  // Stuetzpunkte: stetige Steigung, kein Ueberschwingen). Vorher lief jeder Abschnitt zwischen zwei Stationen mit eigenem
+  // Tempo, die Hoehe stieg auf knapp 14 m und fiel dann in 30 m auf 8,7 m (Absturz in den Gang), und der Anflug dauerte
+  // 198 Bildschirmhoehen Scroll, davon 87 im Schritttempo vor und nach der Vorderkante.
+  //
+  // Zwei Tempotabellen, beide als Vielfaches des Gehtempos am Anfang des Galeriegangs ueber dem Anteil des Scrollwegs:
+  //  - APPROACH_SPEED: so schnell fliegt die Kamera beim Scrollen. Schnell in der Ferne, dann immer ruhiger; am Ende
+  //    genau das Gehtempo des Gangs. Die Laenge des Scrollwegs steht in PACE.
+  //  - APPROACH_PHASE: Zeitplan der Erzaehlzeit t. Licht, Belichtung, Maske und Titel haengen an t und bleiben an derselben
+  //    Stelle der Bahn wie im ersten, laengeren Anflug (198 Bildschirmhoehen), egal wie schnell man hindurchscrollt.
   const APPROACH_SPEED = [
     // [Anteil des Scrollwegs, Tempo als Vielfaches des Gehtempos am Anfang des Galeriegangs]
+    [0, 4.8],
+    [0.1, 6.4],
+    [0.22, 11],
+    [0.38, 14.8],
+    [0.52, 14],
+    [0.66, 8.6],
+    [0.8, 4.2],
+    [0.9, 2.2],
+    [1, 1],
+  ];
+  const APPROACH_PHASE = [
     [0, 5.5],
     [0.1, 6.2],
     [0.3, 14.5],
@@ -461,99 +481,114 @@ async function start() {
     [0.68, 2.8],
     [1, 1],
   ];
-  let approach = { on: true };
+  const APPROACH_PHASE_VH = 198;
+  // Hoehe der Kamera [z in m, Hoehe in m] zwischen Startbild (K0, K1) und Gang (Augenhoehe): sanft ueber dem Zeichen,
+  // dann in einem Zug nach unten. Die Stuetzpunkte sind die Hoehen von K0, K1 und dem Galeriegang plus diese.
+  const APPROACH_HEIGHT = [
+    [110, 10.45],
+    [60, 10.95],
+    [30, 10.9],
+    [14, 10.2],
+    [3, 9.3],
+  ];
+  // Neigung des Blicks an K2 bis K4: etwas ueber der im Gang (Grad), so geht sie vom Startbild weich in sie ueber
+  const APPROACH_PITCH_OVER = [0.35, 0.1, 0];
+  let approach = {};
   function buildApproach() {
     const last = KEYS.findIndex((k) => k.t === GALLERY.from);
-    const qEnd = last / (KEYS.length - 1);
-    // Bogenlaenge der Bahn vom Start bis zum Galeriegang (q = Stelle auf der Kurve)
+    const keys = KEYS.slice(0, last + 1);
+    const z0 = keys[0].pos[2];
+    const length = z0 - keys[last].pos[2]; // Strecke bis zum Galeriegang
     const N = 1500;
-    const qs = new Float32Array(N + 1);
-    const ls = new Float32Array(N + 1);
-    const prev = posCurve.getPoint(0);
-    const cur = new THREE.Vector3();
-    for (let i = 1; i <= N; i++) {
-      qs[i] = (qEnd * i) / N;
-      posCurve.getPoint(qs[i], cur);
-      ls[i] = ls[i - 1] + cur.distanceTo(prev);
-      prev.copy(cur);
-    }
-    const length = ls[N];
     // Gehtempo am Anfang des Galeriegangs in m je Bildschirmhoehe Scroll: dort muss der Anflug ankommen
     const galleryVh = (PACE[2][1] - PACE[1][1]) / (PACE[2][0] - PACE[1][0]);
     const walkSpeed = 0.05 / (walk.ts[1] - walk.ts[0]) / (GALLERY.to - GALLERY.from) / galleryVh;
-    const vh = PACE[1][1]; // Scrollweg des Anflugs
-    const xs = APPROACH_SPEED.map(([x]) => x);
-    // zurueckgelegte Strecke ueber dem Scrollweg; scale streckt alle Tempi ausser dem letzten (= Gehtempo)
-    const distance = (scale) => {
-      const speed = monotoneCubic(
-        xs,
-        APPROACH_SPEED.map(([, m], i) => walkSpeed * (i < APPROACH_SPEED.length - 1 ? m * scale : m)),
-        true,
-      );
-      const S = new Float32Array(N + 1);
-      let before = speed(0);
-      for (let j = 1; j <= N; j++) {
-        const now = speed(j / N);
-        S[j] = S[j - 1] + ((before + now) / 2) * (vh / N);
-        before = now;
+    // Strecke ueber dem Anteil j/N eines Scrollwegs von vh Bildschirmhoehen; scale streckt alle Tempi ausser dem letzten
+    // (= Gehtempo) so, dass die Strecke genau stimmt
+    const profile = (table, vh) => {
+      const xs = table.map(([x]) => x);
+      const distance = (scale) => {
+        const speed = monotoneCubic(
+          xs,
+          table.map(([, m], i) => walkSpeed * (i < table.length - 1 ? m * scale : m)),
+          true,
+        );
+        const S = new Float32Array(N + 1);
+        let before = speed(0);
+        for (let j = 1; j <= N; j++) {
+          const now = speed(j / N);
+          S[j] = S[j - 1] + ((before + now) / 2) * (vh / N);
+          before = now;
+        }
+        return S;
+      };
+      let lo = 0.05;
+      let hi = 5;
+      for (let i = 0; i < 30; i++) {
+        const mid = (lo + hi) / 2;
+        if (distance(mid)[N] > length) hi = mid;
+        else lo = mid;
       }
+      const S = distance((lo + hi) / 2);
+      const fix = length / S[N];
+      for (let j = 0; j <= N; j++) S[j] *= fix;
       return S;
     };
-    let lo = 0.05;
-    let hi = 5;
-    for (let i = 0; i < 30; i++) {
-      const mid = (lo + hi) / 2;
-      if (distance(mid)[N] > length) hi = mid;
-      else lo = mid;
-    }
-    const S = distance((lo + hi) / 2);
-    const fix = length / S[N];
-    for (let j = 0; j <= N; j++) S[j] *= fix;
-    // Blickfeld und Blickziel als glatte Kurven ueber der Strecke, nicht ueber dem Index der Stationen: deren Abstaende
-    // sind sehr verschieden (139 m, dann 11 m), an jeder Station wuerde sich die Aenderungsrate sprunghaft aendern.
-    const keys = KEYS.slice(0, last + 1);
-    const stretch = (q) => {
-      let a = 0;
-      let b = N;
-      while (b - a > 1) {
-        const mid = (a + b) >> 1;
-        if (qs[mid] <= q) a = mid;
-        else b = mid;
+    const S = profile(APPROACH_PHASE, APPROACH_PHASE_VH); // Strecke ueber der Erzaehlzeit (Anteil j/N von GALLERY.from)
+    const D = profile(APPROACH_SPEED, PACE[1][1]); // Strecke ueber dem Scrollweg
+    const locate = (table, value) => {
+      // Stelle (Bruchteil des Index) einer Strecke in einer wachsenden Tabelle
+      let lo = 0;
+      let hi = N;
+      while (hi - lo > 1) {
+        const mid = (lo + hi) >> 1;
+        if (table[mid] <= value) lo = mid;
+        else hi = mid;
       }
-      return lerp(ls[a], ls[b], (q - qs[a]) / (qs[b] - qs[a]));
+      return lo + clamp((value - table[lo]) / Math.max(table[hi] - table[lo], 1e-9), 0, 1);
     };
-    const keyS = keys.map((_, i) => stretch(i / (KEYS.length - 1)));
-    const curve = (value) =>
-      monotoneCubic(
-        keyS,
-        keys.map((k) => value(k)),
-        'end', // am Gang-Anfang laufen Blickfeld und Blickziel waagerecht aus, wie dort im Galeriegang
-      );
+    approachTime = (v) => {
+      const f = clamp(v / PACE[1][1], 0, 1) * N;
+      const j = Math.min(Math.floor(f), N - 1);
+      return (GALLERY.from * locate(S, lerp(D[j], D[j + 1], f - j))) / N;
+    };
+    // Hoehe, Neigung und Blickfeld ueber der Strecke; am Gang-Anfang laufen sie waagerecht aus, wie dort im Galeriegang
+    const keyS = keys.map((k) => z0 - k.pos[2]);
+    const pitchOf = (k) => Math.atan2(k.look[1] - k.pos[1], k.pos[2] - k.look[2]);
+    const pitchEnd = pitchOf(keys[last]);
+    const pitches = keys.map((k, i) =>
+      i >= 2 && i < last ? pitchEnd + THREE.MathUtils.degToRad(APPROACH_PITCH_OVER[i - 2]) : pitchOf(k),
+    );
+    const heights = [
+      [0, keys[0].pos[1]],
+      [keyS[1], keys[1].pos[1]],
+      ...APPROACH_HEIGHT.map(([z, y]) => [z0 - z, y]),
+      [length, keys[last].pos[1]],
+    ];
     approach = {
-      on: approach.on,
       N,
-      qs,
-      ls,
       S,
-      fov: curve((k) => k.hfov),
-      look: [curve((k) => k.look[0]), curve((k) => k.look[1]), curve((k) => k.look[2])],
+      z0,
+      height: monotoneCubic(
+        heights.map(([s]) => s),
+        heights.map(([, y]) => y),
+        'end',
+      ),
+      pitch: monotoneCubic(keyS, pitches, 'end'),
+      fov: monotoneCubic(
+        keyS,
+        keys.map((k) => k.hfov),
+        'end',
+      ),
     };
   }
   function approachCamera(t) {
-    const { N, qs, ls, S } = approach;
+    const { N, S, z0 } = approach;
     const f = clamp(t / GALLERY.from, 0, 1) * N;
     const j = Math.min(Math.floor(f), N - 1);
     const s = lerp(S[j], S[j + 1], f - j); // Strecke seit dem Start in m
-    let lo = 0;
-    let hi = N;
-    while (hi - lo > 1) {
-      const mid = (lo + hi) >> 1;
-      if (ls[mid] <= s) lo = mid;
-      else hi = mid;
-    }
-    const q = lerp(qs[lo], qs[hi], clamp((s - ls[lo]) / Math.max(ls[hi] - ls[lo], 1e-9), 0, 1));
-    camera.position.copy(posCurve.getPoint(q));
-    camera.lookAt(approachLook.set(approach.look[0](s), approach.look[1](s), approach.look[2](s)));
+    camera.position.set(0, approach.height(s), z0 - s);
+    camera.lookAt(approachLook.set(0, camera.position.y + Math.tan(approach.pitch(s)), camera.position.z - 1));
     applyFov(approach.fov(s));
   }
   const approachLook = new THREE.Vector3();
@@ -692,7 +727,7 @@ async function start() {
       galleryCamera(t);
       return;
     }
-    if (approach.on && approach.S && t <= GALLERY.from) {
+    if (approach.S && t <= GALLERY.from) {
       approachCamera(t);
       return;
     }
@@ -1025,9 +1060,8 @@ async function start() {
       nicheTime,
       photoGain,
       photoMats,
-      setApproach: (on) => {
-        approach.on = on; // false = alte Fahrt mit Tempo je Abschnitt (zum Vergleich)
-      },
+      timeAt: (vh) => storyTime(vh / PACE_TOTAL), // Scrollweg in Bildschirmhoehen -> Erzaehlzeit
+      pace: PACE,
     });
   }
 }
